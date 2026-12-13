@@ -1,11 +1,91 @@
-# Handover: adding Hollow Knight to SilkSync
+# Handover: CherrySync (formerly SilkSync) and adding Hollow Knight
 
-Status on 2026-12-12: **scoping only. No code has been changed, built or run.**
+Status on 2026-12-13: **both apps work on hardware (Hollow Knight, slot-to-slot); the code lives in the private repository
+`springah/CherrySync` (branch `main`). The last build on the Switch (Team Cherry theme, rename carry-over) has not been run yet.**
 This file is the whole handover; delete it once the work is done.
+
+## Owner's rulings on 2026-12-13
+
+- **Never replace whole saves.** A sync copies ONE slot into a slot the player picks (first empty slot preselected);
+  replacing an occupied slot must be a deliberate pick, and it is backed up first. Other slots are never touched.
+- This is a private app for the owner, not a public release: no need to stay compatible with SilkSync 1.0.0.
+- 2026-12-13: **renamed to CherrySync** ("as it syncs Team Cherry games"). The GitHub repository and the folder on disk
+  keep the name SilkSync. The network handshake word stays `SKSY`. On first start the Switch app moves
+  `sd:/switch/SilkSync/backups` and the saved PC address to the new names and removes the old `SilkSync.nro`; the PC
+  app re-points a "Start with Windows" entry made under the old name.
+- Look (owner, 2026-12-13: the wine background "doesnt work for me at all"; "team cherry themed pls, not game themed"):
+  cherry red page, cream cards with dark ink, Noto Sans SemiBold headings; no threads, motes or watermark. Colours are
+  named in one place per program: `switch/source/gfx.h` (the `T_*` / `C_*` block), `Theme` in `pc/CherrySync.cs`, and
+  `Cherry` / `Cream` / `Background` in `art/make_art.cs`. Keep the three in step.
+- Logo: an original "cherry sync!" mark drawn in code by `art/make_art.cs` (cream hand-lettering and a cherry carrying
+  the sync arrows). Red square or disc for the icons (cherry alone under 64 px); a cream wordmark (`wordmark.rgba`,
+  `pc/wordmark.png`) is the header of both apps. No borrowed artwork is used; `art/logo_custom.*` (gitignored) can
+  still override the icon if present. Cinzel and EB Garamond were removed from `assets/fonts` (no longer used).
+
+## Slot-to-slot copy (done in both sources on 2026-12-13)
+
+- Protocol: commands 11-16 only. Payload starts with the game ID; 12, 13, 15 and 16 add two bytes, the slot to copy
+  from and the slot to copy into. The PC refuses the old replace-all commands 2, 3, 5 and 6.
+- PC: `Sync.Remap` keeps the one slot (and its restore points) under the new slot number and sets `profileID` in the
+  save to that number (`Convert2.SetProfileId`; every other byte unchanged). The Backups window lists one row per saved
+  slot and has an "into slot" choice. Test modes take `--slots from:to`.
+- Switch (`main.c`): game table, B switches game (when both have a save), A / Y ask which save and into which slot
+  (`pickSource`, `pickDest`, `confirmText`), backups are one row per slot, SD backups are remapped locally
+  (`buildFromSdBackup`, `withProfileId`).
+- **Switch app state: builds with devkitPro (installed at `C:\devkitPro` on 2026-12-13) and was copied to the Switch, but has not been run yet.**
+- Tested on the PC with real saves: Switch slot 1 into PC slot 3 and PC slot 2 into Switch slot 4 leave the other
+  slots byte-identical; copying back gives the original file; hello / list / pull work over the network on loopback.
+- Not tested: restore points when the slot changes (Silksong only; their inner `profileID` is not rewritten), a real
+  Steam unlock, everything on the Switch.
+- First real run on hardware, 2026-12-13 (owner: "that all seems to work"): Switch slot 1 into PC slot 3 with three Steam
+  achievements unlocked, then PC slot 1 into Switch slot 2; PC slots 1 and 2 stayed byte-identical.
+- After that run: the save hash now leaves out `profileID`, so a copy in another slot counts as the same save
+  (PC `Convert2.Fnv`, Switch `fnv64`). Both apps must be updated together; the `.nro` with this change is built but
+  **not yet on the Switch**. `build.ps1` got `-SkipRelease` and refuses to wipe a release folder that holds backups.
+- Screens, later on 2026-12-13 (owner: showing only two slots "is a bit lame"; wants a Quit button on the PC; no Open log
+  button): both sides list all four slots, empty ones included. Switch cards tag each save with its twin on the other
+  side ("= PC SLOT 3") or "ONLY ON SWITCH"; backups say where the save is now ("Now in Switch slot 1 and PC slot 3").
+  PC main window: four rows for one game, a "Show <other game>" button when both have saves, buttons Backups / Hide to
+  tray / Quit.
+- Looking at the screens without hardware: `sh switch/preview/preview.sh` (WSL, gcc) compiles the real `main.c` and
+  `gfx.c` against `switch/preview/stub/switch.h` and writes BMP pictures of the Switch screens with made-up saves;
+  `CherrySync.exe --test-shot out.png [backups]` saves a picture of the PC window. Its look matched a real capture.
+- Still to do: README and QUICKSTART still describe replace-all; Hollow Knight stat icons; PC window subtitle;
+  a first run of the updated `.nro` (copied to the Switch after the hash change) is owed.
+- The owner's portable copy is `Desktop\CherrySync` (exe, `SAM.API.dll`, `backups`, log, and the matching `.nro` in
+  `For the Switch SD card`). Refresh it by hand after a build; never run the app from `release\`.
+- The refusal of the old commands 2, 3, 5 and 6 was tested on loopback on 2026-12-13.
+
+## Done earlier on 2026-12-13 (PC app, `.\build.ps1 -SkipSwitch`)
+
+- `Game` table in `pc/CherrySync.cs` (Silksong = ID 0, Hollow Knight = ID 1); save folder, process names, Steam app ID,
+  stats, area table and backup folder are per game. Hollow Knight backups go to `backups\Hollow Knight\`.
+- Protocol: commands 11-16 are commands 1-6 with a one-byte game ID first; 1-6 still mean Silksong.
+- Hollow Knight area comes from `mapZone` through the new `art/areas_hk.txt` (number to name; the names are from
+  memory of the game's `MapZone` enum, four of them checked against real saves).
+- Achievements: see the dump notes below (switched on for Hollow Knight).
+- New `--test-slots`, and `--game hk` for the `--test-*` modes.
+- Tested on the owner's PC with real Hollow Knight 1.5.12620 saves: PC to Switch format and back gives byte-identical
+  files. **Not tested:** Silksong (not installed on that PC), anything over the network, the two windows by eye.
+- Still Silksong-only in the PC window: the subtitle, and the stat icons (Hollow Knight shows geo and essence under
+  the rosary and shard icons).
+
+Verified on that PC: same AES key and wrapper; `user1.dat` to `user4.dat`; no Steam-ID subfolder; process is
+`hollow_knight.exe` (1.5.12620); the `playerData` keys listed below, except that `currentArea` does exist (as a number);
+PC `shared.dat` holds achievements as `{"Key":"SOUL_MASTER_DEFEAT","Value":"1"}` pairs, the same scheme as Silksong on PC.
+
+Switch save dump (JKSV, 2026-12-13, kept outside the repository) settles the open questions:
+
+- Files are `user1.dat` (plain JSON, same keys as PC) and `shared.dat` (plain JSON). No restore points, nothing else.
+  JKSV adds its own `.nx_save_meta.bin` to the zip; that is not part of the save.
+- Achievements are in the Switch `shared.dat` as `HollowKnight.Achievement.X.IsAchieved` = `1`, exactly Silksong's scheme,
+  and the names match Steam's. So `Game.Achievements` is now **true** for Hollow Knight and the existing code is reused.
+- Tested with the dump: Switch to PC format and back is byte-identical; `--steam 367520 list` reads Steam's list.
+  **Not tested:** a real unlock on Steam, and adding achievements to the Switch file (the Switch already had all of Steam's).
 
 ## Goal
 
-SilkSync syncs the Hollow Knight: Silksong save between a modded Switch and Steam on PC.
+CherrySync syncs the Hollow Knight: Silksong save between a modded Switch and Steam on PC.
 Add the original Hollow Knight, so one Switch app and one PC app handle both games.
 
 ## Proposed approach (not yet confirmed by the owner)
@@ -27,7 +107,7 @@ Checked on the web during scoping:
 
 From memory, **not verified against a real save** — check each before relying on it:
 
-- PC saves use the same AES key and BinaryFormatter wrapper as Silksong (`Crypt`, `pc/SilkSync.cs:34`), and Switch saves are plain JSON.
+- PC saves use the same AES key and BinaryFormatter wrapper as Silksong (`Crypt`, `pc/CherrySync.cs:34`), and Switch saves are plain JSON.
 - Slots are `user1.dat` to `user4.dat` on both platforms.
 - The PC folder has **no** Steam-ID subfolder (Silksong has one).
 - The PC folder also holds `user1.dat.bak*` and `user1_<version>.dat` files. The existing `UserFile` regex already ignores them.
@@ -53,7 +133,7 @@ Compare it with the PC folder and with the registry key `HKCU\Software\Team Cher
 
 ## Where the game-specific code is
 
-`pc/SilkSync.cs`
+`pc/CherrySync.cs`
 
 | Line | What | Change |
 |---|---|---|

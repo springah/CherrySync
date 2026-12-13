@@ -1,26 +1,30 @@
-SilkSync - Hollow Knight: Silksong save sync between a modded Switch and Steam on PC
-==================================================================================
+CherrySync - copy Hollow Knight and Silksong saves between a modded Switch and Steam on PC
+=========================================================================================
 
 Unofficial fan project, not affiliated with Team Cherry, Nintendo or Valve.
-Full guide: https://github.com/notrealryan/SilkSync
+Built on SilkSync by notrealryan: https://github.com/notrealryan/SilkSync
 
 INSTALL
   Switch: copy the "switch" folder inside "Switch SD card" to the root of your SD card.
-  PC:     put the "PC" folder anywhere (e.g. Documents\SilkSync) and run SilkSync.exe.
-          Allow it on your network when Windows asks (port 47810). It runs in the system tray.
+  PC:     put the "PC" folder anywhere and run CherrySync.exe. It is portable: backups and log stay in that folder.
+          Allow it on your network when Windows asks (port 47810). It runs in the system tray; Quit ends it.
+  The Switch app and the PC app must be from the same build.
 
 USE
-  Close Silksong on both sides first. Open SilkSync on the Switch (Homebrew Menu):
-    A  Send the Switch save to the PC        Y  Get the PC save onto the Switch
-    X  Refresh                                -  Type the PC's address
-    L  Backups                                +  Exit
+  Close the game on both sides first. Open CherrySync on the Switch (Homebrew Menu):
+    A  Copy a Switch slot to the PC           Y  Copy a PC slot to the Switch
+    B  Change game (Hollow Knight / Silksong) X  Refresh
+    -  Type the PC's address                  L  Backups
+    R  Switch user                            +  Exit
+  A sync copies ONE slot into a slot you pick. Empty slots are offered first; a slot that is replaced is
+  backed up first, and your other slots are never touched.
   If Steam asks about a cloud conflict after a sync, choose the LOCAL save.
 
 BACKUPS
   Made automatically before every sync:
-    Switch: sd:/switch/SilkSync/backups/
-    PC:     the "backups" folder next to SilkSync.exe
-  Restore from the Backups screen on the Switch (L) or the Backups button on the PC.
+    Switch: sd:/switch/CherrySync/backups/
+    PC:     the "backups" folder next to CherrySync.exe
+  Put any backed-up slot into any slot from the Backups screen on the Switch (L) or the Backups button on the PC.
 
 ACHIEVEMENTS
   Unlocked on Steam with Steam Achievement Manager's library (SAM.API.dll, zlib license).

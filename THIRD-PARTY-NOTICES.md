@@ -1,6 +1,8 @@
 # Third-party notices
 
-SilkSync includes or builds on the following. Thank you to their authors.
+CherrySync is built on [SilkSync](https://github.com/notrealryan/SilkSync) by notrealryan (MIT License, see `LICENSE`).
+
+CherrySync includes or builds on the following. Thank you to their authors.
 
 ## Steam Achievement Manager — `SAM.API.dll` (included in the PC app)
 
@@ -33,14 +35,12 @@ freely, subject to the following restrictions:
 
 `SAM.API.dll` is included unmodified, from Steam Achievement Manager 7.0.41.
 
-## Fonts — SIL Open Font License 1.1
+## Fonts: SIL Open Font License 1.1
 
-Used for the logo and the app text (rendered into the Switch app, embedded in the PC app).
-The full license texts are in `assets/fonts/`.
+Used for the app text (rendered into the Switch app, embedded in the PC app) and the lettering of the logo.
+The full license text is in `assets/fonts/`.
 
-- **Cinzel** — Copyright 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)
-- **EB Garamond** — Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)
-- **Noto Sans** — Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+- **Noto Sans** - Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
 
 ## libnx / devkitPro (Switch app)
 

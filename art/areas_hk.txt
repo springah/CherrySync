@@ -1,0 +1,51 @@
+# CherrySync: where a Hollow Knight save is. "Number<TAB>Area": the number is the save's mapZone (the game's own
+# area code for where it was last saved). A number that is not listed shows no area.
+2	King's Pass
+3	Howling Cliffs
+4	Dirtmouth
+5	Forgotten Crossroads
+6	Greenpath
+7	Queen's Gardens
+8	Fog Canyon
+9	Fungal Wastes
+10	Deepnest
+11	The Hive
+13	Ancient Basin
+14	Crystal Peak
+15	Resting Grounds
+16	City of Tears
+17	Dream
+18	Colosseum of Fools
+19	Ancient Basin
+20	City of Tears
+21	White Palace
+22	Ancestral Mound
+23	Royal Waterways
+24	Queen's Station
+25	Kingdom's Edge
+26	King's Station
+27	Soul Sanctum
+28	Tramway
+29	Tramway
+30	Black Egg Temple
+31	Soul Sanctum
+32	Greenpath
+33	Stone Sanctuary
+34	Teacher's Archives
+35	Mantis Village
+36	Deepnest
+37	Distant Village
+38	The Abyss
+39	Isma's Grove
+40	Kingdom's Edge
+41	Watcher's Spire
+42	Tower of Love
+43	Spirits' Glade
+44	Blue Lake
+45	Crystal Peak
+46	Joni's Repose
+47	Overgrown Mound
+48	Crystallised Mound
+49	Beast's Den
+50	Godhome
+51	Godhome

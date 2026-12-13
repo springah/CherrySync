@@ -1,6 +1,6 @@
-// Generates every SilkSync image from code so the Switch and PC share one logo.
+// Generates every CherrySync image from code so the Switch and PC share one logo.
 //   out: switch/icon.jpg (256 nro icon), switch/romfs/*.bin (logo, background, fonts),
-//        pc/SilkSync.ico, pc/logo.png, art/preview_*.png
+//        pc/CherrySync.ico, pc/logo.png, art/preview_*.png
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -12,7 +12,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 
 static class Art {
-    // Free (SIL Open Font License) fonts from assets/fonts: Cinzel, EB Garamond, Noto Sans.
+    // Free (SIL Open Font License) fonts from assets/fonts: Noto Sans.
     static PrivateFontCollection fonts;
     public static void LoadFonts(string dir) {
         fonts = new PrivateFontCollection();
@@ -26,66 +26,116 @@ static class Art {
     public static readonly Color Bone = Color.FromArgb(237, 227, 209), Crimson = Color.FromArgb(196, 40, 58),
         Deep = Color.FromArgb(14, 7, 9), Wine = Color.FromArgb(74, 15, 26);
 
-    // The logo, drawn in a 256x256 design space. bg: 0 = none, 1 = round disk, 2 = full square.
+    // The logo, drawn in a 256x256 design space: "cherry sync!" in chunky cream hand-lettering beside a cherry that
+    // carries the two sync arrows, on cherry red. bg: 1 = round disk, 2 = full square.
+    // Under 64 px only the cherry is shown: the words are unreadable there.
+    public static readonly Color Cherry = Color.FromArgb(222, 6, 40), Cream = Color.FromArgb(253, 243, 214);
     public static void Logo(Graphics g, float x, float y, float size, int bg) {
         var st = g.Save();
         g.TranslateTransform(x, y); g.ScaleTransform(size / 256f, size / 256f);
         g.SmoothingMode = SmoothingMode.AntiAlias; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        if (bg != 0) {
-            using (var path = new GraphicsPath()) {
-                if (bg == 1) path.AddEllipse(4, 4, 248, 248); else path.AddRectangle(new RectangleF(0, 0, 256, 256));
-                using (var br = new PathGradientBrush(Ellipse(128, 112, 190))) {
-                    br.CenterColor = Color.FromArgb(92, 18, 32); br.SurroundColors = new[] { Deep };
-                    g.FillPath(new SolidBrush(Deep), path); g.FillPath(br, path);
-                }
-                if (bg == 1) g.DrawEllipse(new Pen(Color.FromArgb(120, Bone), 3), 5.5f, 5.5f, 245, 245);
-            }
+        if (custom != null) { CustomLogo(g, size, bg); g.Restore(st); return; }
+        using (var path = new GraphicsPath()) {
+            if (bg == 1) path.AddEllipse(4, 4, 248, 248); else path.AddRectangle(new RectangleF(0, 0, 256, 256));
+            g.FillPath(new SolidBrush(Cherry), path);
         }
-        // the silk thread: a loose spiral around the middle, tied to the needle's pommel
-        const float cx = 128, cy = 130, rx = 96, ry = 54, tilt = -18f * (float)Math.PI / 180, t0 = 150, t1 = 600;
-        Func<float, PointF> spiral = deg => {
-            float k = (deg - t0) / (t1 - t0), sc = 0.92f + 0.30f * k, th = deg * (float)Math.PI / 180;
-            float ex = rx * sc * (float)Math.Cos(th), ey = ry * sc * (float)Math.Sin(th);
-            return new PointF(cx + ex * (float)Math.Cos(tilt) - ey * (float)Math.Sin(tilt), cy + ex * (float)Math.Sin(tilt) + ey * (float)Math.Cos(tilt));
-        };
-        Action<bool> thread = front => {   // back half (upper arc) is drawn before the needle, front half after
-            for (float d = t0; d < t1; d += 2) {
-                float th = (d + 1) * (float)Math.PI / 180; if ((Math.Sin(th) > 0) != front) continue;
-                float k = (d - t0) / (t1 - t0), w = (1.2f + 4.4f * (float)Math.Abs(Math.Sin((d - t0 + 40) * Math.PI / 190))) * (1f - 0.75f * k * k);
-                var p0 = spiral(d); var p1 = spiral(Math.Min(d + 2.6f, t1));
-                using (var glow = new Pen(Color.FromArgb(16, 255, 240, 230), w + 4) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(glow, p0, p1);
-                using (var pen = new Pen(Color.FromArgb(250, 247, 240), w) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(pen, p0, p1);
-            }
-        };
-        thread(false);
-        // the needle: long two-tone blade, collar, wrapped grip and round pommel (pommel sits on the thread's start)
-        var baseP = spiral(t0); var tipP = new PointF(226, 50);
-        float len = (float)Math.Sqrt((tipP.X - baseP.X) * (tipP.X - baseP.X) + (tipP.Y - baseP.Y) * (tipP.Y - baseP.Y));
-        float ang = (float)(Math.Atan2(tipP.Y - baseP.Y, tipP.X - baseP.X) * 180 / Math.PI);
-        var gs = g.Save(); g.TranslateTransform(baseP.X, baseP.Y); g.RotateTransform(ang);
-        var outline = new Pen(Color.FromArgb(200, 22, 8, 12), 1.5f) { LineJoin = LineJoin.Round };
-        var bladeAll = new[] { new PointF(28, -4.6f), new PointF(len, 0), new PointF(28, 4.6f) };
-        g.FillPolygon(new SolidBrush(Color.FromArgb(244, 238, 228)), new[] { new PointF(28, -4.6f), new PointF(len, 0), new PointF(28, 0) });   // lit edge
-        g.FillPolygon(new SolidBrush(Color.FromArgb(166, 158, 150)), new[] { new PointF(28, 0), new PointF(len, 0), new PointF(28, 4.6f) });    // shaded edge
-        g.DrawPolygon(outline, bladeAll);
-        using (var grip = new GraphicsPath()) { grip.AddRectangle(new RectangleF(3, -3.2f, 22, 6.4f)); g.FillPath(new SolidBrush(Color.FromArgb(118, 98, 88)), grip); g.DrawPath(outline, grip); }
-        using (var wrap = new Pen(Color.FromArgb(150, 40, 22, 22), 1.1f)) for (float wx = 7; wx < 24; wx += 4.2f) g.DrawLine(wrap, wx, -3.2f, wx + 2.4f, 3.2f);
-        using (var col = Art.RoundRect(new RectangleF(23, -5.6f, 7, 11.2f), 2.2f)) { g.FillPath(new SolidBrush(Color.FromArgb(214, 204, 188)), col); g.DrawPath(outline, col); }
-        g.FillEllipse(new SolidBrush(Color.FromArgb(214, 204, 188)), -5.5f, -5.5f, 11, 11); g.DrawEllipse(outline, -5.5f, -5.5f, 11, 11);
-        g.Restore(gs);
-        thread(true);
-        // the name across the middle, over the needle
-        if (size >= 96) {
-            var fam = Fam("Cinzel"); using (var tp = new GraphicsPath()) {
-                var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                tp.AddString("SilkSync", fam, (int)FontStyle.Regular, 33, new PointF(0, 0), fmt);
-                var bb = tp.GetBounds(); var m = new Matrix(); m.Translate(cx - (bb.X + bb.Width / 2), 124 - (bb.Y + bb.Height / 2)); tp.Transform(m);
-                g.DrawPath(new Pen(Color.FromArgb(235, 18, 6, 10), 7) { LineJoin = LineJoin.Round }, tp);
-                g.FillPath(new SolidBrush(Bone), tp);
-            }
+        if (size < 64) CherryMark(g, 124, 148, bg == 1 ? 72 : 84, Cream, Cherry);
+        else {
+            var t = g.Save(); g.TranslateTransform(128, 128); g.RotateTransform(-9); g.TranslateTransform(-128, -128);
+            Word(g, "cherry", 26, 119, 36);
+            Word(g, "sync!", 40, 157, 36);
+            g.Restore(t);
+            CherryMark(g, 194, 136, 42, Cream, Cherry);
         }
-        Sparkle(g, 214, 32, 10, Bone);
+        if (bg == 1) g.DrawEllipse(new Pen(Color.FromArgb(120, Bone), 3), 5.5f, 5.5f, 245, 245);
         g.Restore(st);
+    }
+    // One word of the logo in chunky, slightly uneven hand-lettering: each letter is nudged, tilted a little and
+    // thickened with a round pen. x = left edge, baseline = where the letters sit, em = letter size.
+    static float Word(Graphics g, string s, float x, float baseline, float em) {
+        var fam = Fam("Noto Sans SemiBold"); var rnd = new Random(s.Length * 31 + s[0]);
+        float ascent = em * fam.GetCellAscent(FontStyle.Regular) / fam.GetEmHeight(FontStyle.Regular);
+        using (var pen = new Pen(Cream, em * 0.10f) { LineJoin = LineJoin.Round })
+            foreach (char c in s)
+                using (var p = new GraphicsPath()) {
+                    p.AddString(c.ToString(), fam, (int)FontStyle.Regular, em, new PointF(0, 0), StringFormat.GenericTypographic);
+                    var bb = p.GetBounds();
+                    var m = new Matrix();
+                    m.Translate(x - bb.X, baseline - ascent + (float)(rnd.NextDouble() - .5) * em * 0.08f);
+                    m.RotateAt((float)(rnd.NextDouble() - .5) * 8, new PointF(bb.X + bb.Width / 2, ascent - em * 0.25f));
+                    p.Transform(m);
+                    g.FillPath(new SolidBrush(Cream), p); g.DrawPath(pen, p);
+                    x += bb.Width + em * 0.14f;
+                }
+        return x;
+    }
+    // The header both apps show on the red page: the cherry, then "cherry sync!" on one line, cream on nothing.
+    public static Bitmap Wordmark(int w, int h) {   // drawn in a 520x100 design space
+        var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(b)) {
+            g.Clear(Color.Transparent); g.SmoothingMode = SmoothingMode.AntiAlias; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.ScaleTransform(w / 520f, h / 100f);
+            CherryMark(g, 50, 62, 33, Cream, Cherry);
+            float x = Word(g, "cherry", 106, 78, 62);
+            Word(g, "sync!", x + 14, 78, 62);
+        }
+        return b;
+    }
+    // The cherry alone, cream on nothing (the Backups screen's header).
+    public static Bitmap Mark(int size) {
+        var b = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(b)) {
+            g.Clear(Color.Transparent); g.SmoothingMode = SmoothingMode.AntiAlias; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.ScaleTransform(size / 256f, size / 256f);
+            CherryMark(g, 122, 150, 88, Cream, Cherry);
+        }
+        return b;
+    }
+    // The cherry: a slightly lumpy round body, a stem curling up to the right, and the two sync arrows inside (in `glyph`).
+    static void CherryMark(Graphics g, float cx, float cy, float r, Color body, Color glyph) {
+        float[] wob = { 1.00f, 0.97f, 1.01f, 0.98f, 1.02f, 0.99f, 0.97f, 1.01f, 0.98f, 1.02f }; var pts = new PointF[10];
+        for (int i = 0; i < 10; i++) { double a = i * Math.PI / 5; pts[i] = new PointF(cx + r * wob[i] * (float)Math.Cos(a), cy + r * 0.96f * wob[i] * (float)Math.Sin(a)); }
+        g.FillClosedCurve(new SolidBrush(body), pts, FillMode.Winding, 0.5f);
+        using (var stem = new Pen(body, r * 0.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawBezier(stem, cx - r * 0.04f, cy - r * 0.86f, cx - r * 0.06f, cy - r * 1.34f, cx + r * 0.12f, cy - r * 1.56f, cx + r * 0.5f, cy - r * 1.44f);
+        // sync arrows: two arcs chasing each other round a circle, each ending in an arrowhead
+        float ar = r * 0.5f, w = r * 0.15f, h = w * 1.35f;
+        using (var pen = new Pen(glyph, w) { StartCap = LineCap.Round })
+            for (int k = 0; k < 2; k++) {
+                float start = 200 + k * 180, sweep = 112;
+                g.DrawArc(pen, cx - ar, cy - ar, 2 * ar, 2 * ar, start, sweep);
+                double e = (start + sweep) * Math.PI / 180; float ex = cx + ar * (float)Math.Cos(e), ey = cy + ar * (float)Math.Sin(e);
+                float tx = -(float)Math.Sin(e), ty = (float)Math.Cos(e), nx = (float)Math.Cos(e), ny = (float)Math.Sin(e);
+                g.FillPolygon(new SolidBrush(glyph), new[] { new PointF(ex + tx * h * 1.5f, ey + ty * h * 1.5f), new PointF(ex + nx * h, ey + ny * h), new PointF(ex - nx * h, ey - ny * h) });
+            }
+    }
+    // A picture used as the logo in place of the drawn one: art/logo_custom.png or .jpg (square; kept out of the
+    // repository). Sizes under 64 px show only its mark: the square "x y size" in art/logo_custom_mark.txt, if that exists.
+    static Bitmap custom; static Rectangle customMark;
+    public static void LoadCustomLogo(string artDir) {
+        foreach (var n in new[] { "logo_custom.png", "logo_custom.jpg" }) { var p = Path.Combine(artDir, n); if (File.Exists(p)) { custom = new Bitmap(p); break; } }
+        var mk = Path.Combine(artDir, "logo_custom_mark.txt");
+        if (custom != null && File.Exists(mk)) {
+            var v = File.ReadAllText(mk).Split(new[] { ' ', '\t', '\r', '\n', ',' }, StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
+            if (v.Length == 3) customMark = new Rectangle(v[0], v[1], v[2], v[2]);
+        }
+    }
+    static void CustomLogo(Graphics g, float size, int bg) {   // in the 256x256 design space; bg as for Logo
+        bool mark = size < 64 && !customMark.IsEmpty;   // small icons: the mark alone
+        using (var tile = new Bitmap(256, 256, PixelFormat.Format32bppArgb)) {
+            using (var t = Graphics.FromImage(tile)) {
+                t.InterpolationMode = InterpolationMode.HighQualityBicubic; t.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                t.Clear(custom.GetPixel(2, 2));   // the picture's own background colour, so a round crop loses nothing
+                var src = mark ? customMark : new Rectangle(0, 0, custom.Width, custom.Height);
+                float inset = bg == 2 ? 0 : mark ? 30 : 12;   // inside a circle the picture sits a little smaller
+                t.DrawImage(custom, new RectangleF(inset, inset, 256 - 2 * inset, 256 - 2 * inset), src, GraphicsUnit.Pixel);
+            }
+            using (var path = new GraphicsPath()) using (var tb = new TextureBrush(tile)) {
+                if (bg == 2) path.AddRectangle(new RectangleF(0, 0, 256, 256)); else path.AddEllipse(4, 4, 248, 248);
+                g.FillPath(tb, path);
+            }
+        }
+        if (bg == 1) g.DrawEllipse(new Pen(Color.FromArgb(150, Bone), 3), 5.5f, 5.5f, 245, 245);
     }
     public static GraphicsPath RoundRect(RectangleF r, float rad) {
         var p = new GraphicsPath(); float d = rad * 2;
@@ -93,49 +143,15 @@ static class Art {
         p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90); p.CloseFigure(); return p;
     }
     static GraphicsPath Ellipse(float cx, float cy, float r) { var p = new GraphicsPath(); p.AddEllipse(cx - r, cy - r, 2 * r, 2 * r); return p; }
-    static void Arrow(Graphics g, float cx, float cy, float r, float angDeg, Color c) {
-        double a = angDeg * Math.PI / 180; float px = cx + r * (float)Math.Cos(a), py = cy + r * (float)Math.Sin(a);
-        float tx = -(float)Math.Sin(a), ty = (float)Math.Cos(a);  // clockwise tangent
-        float nx = (float)Math.Cos(a), ny = (float)Math.Sin(a);
-        var pts = new[] { new PointF(px + tx * 17, py + ty * 17), new PointF(px + nx * 13 - tx * 4, py + ny * 13 - ty * 4), new PointF(px - nx * 13 - tx * 4, py - ny * 13 - ty * 4) };
-        g.FillPolygon(new SolidBrush(c), pts);
-    }
-    public static void Sparkle(Graphics g, float x, float y, float r, Color c) {
-        var pts = new PointF[8];
-        for (int i = 0; i < 8; i++) { double a = i * Math.PI / 4 - Math.PI / 2; float rr = i % 2 == 0 ? r : r * 0.22f; pts[i] = new PointF(x + rr * (float)Math.Cos(a), y + rr * (float)Math.Sin(a)); }
-        g.FillPolygon(new SolidBrush(c), pts);
-    }
 
-    // 1280x720 background: deep wine vignette with faint drifting silk threads and motes.
+    // The page behind everything: Team Cherry's red, a little lighter towards the upper middle. Nothing else on it.
     public static Bitmap Background(int w, int h) {
         var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp)) {
-            g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Deep);
-            using (var p = Ellipse(w * 0.5f, h * 0.36f, w * 0.75f)) using (var br = new PathGradientBrush(p)) {
-                br.CenterColor = Color.FromArgb(58, 13, 22); br.SurroundColors = new[] { Deep }; g.FillRectangle(br, 0, 0, w, h);
+            g.SmoothingMode = SmoothingMode.AntiAlias; var edge = Color.FromArgb(200, 2, 34); g.Clear(edge);
+            using (var p = Ellipse(w * 0.5f, h * 0.38f, Math.Max(w, h) * 0.8f)) using (var br = new PathGradientBrush(p)) {
+                br.CenterColor = Color.FromArgb(234, 22, 54); br.SurroundColors = new[] { edge }; g.FillRectangle(br, 0, 0, w, h);
             }
-            var rnd = new Random(7);
-            for (int i = 0; i < 8; i++) {  // long silk threads
-                float y0 = (float)rnd.NextDouble() * h, y1 = (float)rnd.NextDouble() * h;
-                var pen = new Pen(Color.FromArgb(8 + rnd.Next(10), Bone), 1f + (float)rnd.NextDouble() * 1.2f);
-                g.DrawBezier(pen, -20, y0, w * 0.3f, y0 + (float)(rnd.NextDouble() - .5) * 400, w * 0.7f, y1 + (float)(rnd.NextDouble() - .5) * 400, w + 20, y1);
-            }
-            for (int i = 0; i < 2; i++) {   // a few crimson threads
-                float y0 = (float)rnd.NextDouble() * h;
-                g.DrawBezier(new Pen(Color.FromArgb(34, Crimson), 2f), -20, y0, w * 0.35f, y0 - 220, w * 0.65f, y0 + 260, w + 20, y0 - 40);
-            }
-            for (int i = 0; i < 90; i++) {  // motes
-                float x = (float)rnd.NextDouble() * w, y = (float)rnd.NextDouble() * h, r = 0.6f + (float)rnd.NextDouble() * 1.6f;
-                g.FillEllipse(new SolidBrush(Color.FromArgb(20 + rnd.Next(60), Bone)), x - r, y - r, 2 * r, 2 * r);
-            }
-            // large faint ring watermark at the right
-            var st = g.Save(); var cm = new ColorMatrix { Matrix33 = 0.05f };
-            using (var big = new Bitmap(560, 560)) {
-                using (var gb = Graphics.FromImage(big)) Logo(gb, 0, 0, 560, 0);
-                var ia = new ImageAttributes(); ia.SetColorMatrix(cm);
-                g.DrawImage(big, new Rectangle(w - 470, h - 470, 560, 560), 0, 0, 560, 560, GraphicsUnit.Pixel, ia);
-            }
-            g.Restore(st);
         }
         return bmp;
     }
@@ -275,6 +291,7 @@ static class Art {
         // the repository folder: given, or the parent of the folder this tool is in (art/)
         string root = Path.GetFullPath(args.Length > 0 ? args[0] : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
         LoadFonts(Path.Combine(root, @"assets\fonts"));
+        LoadCustomLogo(Path.Combine(root, "art"));
         string romfs = Path.Combine(root, @"switch\romfs"); Directory.CreateDirectory(romfs);
         // Switch nro icon (256 JPEG, full square)
         using (var b = LogoBitmap(256, 2)) {
@@ -282,12 +299,14 @@ static class Art {
             var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
             b.Save(Path.Combine(root, @"switch\icon.jpg"), enc, ep);
         }
-        using (var b = LogoBitmap(112, 1)) File.WriteAllBytes(Path.Combine(romfs, "logo112.rgba"), Rgba(b));
+        using (var b = Mark(112)) File.WriteAllBytes(Path.Combine(romfs, "logo112.rgba"), Rgba(b));
+        using (var b = Wordmark(520, 100)) File.WriteAllBytes(Path.Combine(romfs, "wordmark.rgba"), Rgba(b));
         using (var b = Background(1280, 720)) { File.WriteAllBytes(Path.Combine(romfs, "bg.rgba"), Rgba(b)); b.Save(Path.Combine(root, @"art\preview_bg.png"), ImageFormat.Png); }
         // PC icon + logo
-        File.WriteAllBytes(Path.Combine(root, @"pc\SilkSync.ico"), Ico(new[] { 16, 24, 32, 48, 64, 128, 256 }));
-        using (var b = LogoBitmap(256, 1)) b.Save(Path.Combine(root, @"pc\logo.png"), ImageFormat.Png);
-        using (var b = Background(620, 700)) b.Save(Path.Combine(root, @"pc\bg.png"), ImageFormat.Png);
+        File.WriteAllBytes(Path.Combine(root, @"pc\CherrySync.ico"), Ico(new[] { 16, 24, 32, 48, 64, 128, 256 }));
+        using (var b = Wordmark(1040, 200)) b.Save(Path.Combine(root, @"pc\wordmark.png"), ImageFormat.Png);
+        using (var b = LogoBitmap(512, 2)) b.Save(Path.Combine(root, @"art\preview_logo.png"), ImageFormat.Png);
+        using (var b = Background(620, 826)) b.Save(Path.Combine(root, @"pc\bg.png"), ImageFormat.Png);
         using (var b = LogoBitmap(256, 2)) b.Save(Path.Combine(root, @"art\preview_icon.png"), ImageFormat.Png);
         // stat icons: Switch (24 px raw RGBA), PC (32 px PNG, drawn at 16-18 px), and a large preview
         var kinds = new[] { "mask", "rosary", "shard" };
@@ -307,9 +326,9 @@ static class Art {
         // fonts for the Switch UI
         var ascii = Enumerable.Range(32, 95).ToList();
         var extra = new List<int>(ascii) { 0x2192, 0x00B7, 0x2026, 0x2014, 0x2194, 0x2212 };
-        File.WriteAllBytes(Path.Combine(romfs, "f_title.bin"), FontSheet("Cinzel", 50, FontStyle.Regular, ascii));
-        File.WriteAllBytes(Path.Combine(romfs, "f_head.bin"), FontSheet("Cinzel", 25, FontStyle.Regular, ascii));
-        File.WriteAllBytes(Path.Combine(romfs, "f_big.bin"), FontSheet("EB Garamond", 40, FontStyle.Regular, ascii));
+        File.WriteAllBytes(Path.Combine(romfs, "f_title.bin"), FontSheet("Noto Sans SemiBold", 46, FontStyle.Regular, ascii));
+        File.WriteAllBytes(Path.Combine(romfs, "f_head.bin"), FontSheet("Noto Sans SemiBold", 24, FontStyle.Regular, ascii));
+        File.WriteAllBytes(Path.Combine(romfs, "f_big.bin"), FontSheet("Noto Sans SemiBold", 36, FontStyle.Regular, ascii));
         File.WriteAllBytes(Path.Combine(romfs, "f_body.bin"), FontSheet("Noto Sans", 22, FontStyle.Regular, extra));
         File.WriteAllBytes(Path.Combine(romfs, "f_bold.bin"), FontSheet("Noto Sans SemiBold", 22, FontStyle.Regular, extra));
         File.WriteAllBytes(Path.Combine(romfs, "f_small.bin"), FontSheet("Noto Sans", 18, FontStyle.Regular, extra));

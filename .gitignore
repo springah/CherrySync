@@ -4,7 +4,7 @@ backups/
 *.log
 *.log.old
 *.dat
-*.silksync-tmp
+*.cherrysync-tmp
 
 # --- build output (made by build.ps1) ---
 release/
@@ -20,8 +20,8 @@ switch/*.lst
 # --- generated art (made by art/make_art.exe from art/make_art.cs) ---
 switch/icon.jpg
 switch/romfs/
-pc/SilkSync.ico
-pc/logo.png
+pc/CherrySync.ico
+pc/wordmark.png
 pc/bg.png
 pc/ico_*.png
 pc/areas.txt
@@ -33,3 +33,10 @@ art/preview_*.png
 *.user
 Thumbs.db
 desktop.ini
+
+# --- pictures made by switch/preview/preview.sh ---
+switch/preview/out/
+
+# --- a picture used as the logo instead of the drawn one (someone else's artwork: private builds only) ---
+art/logo_custom.*
+art/logo_custom_mark.txt

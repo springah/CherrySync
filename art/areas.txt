@@ -1,4 +1,4 @@
-# SilkSync: where a save is. "Scene<TAB>Region" matches a respawn scene exactly; "Prefix*<TAB>Region" matches its start
+# CherrySync: where a save is. "Scene<TAB>Region" matches a respawn scene exactly; "Prefix*<TAB>Region" matches its start
 # (longest prefix wins). Anything else falls back to the save's currentArea code.
 Abyss_09	The Abyss
 Abyss_12	The Abyss

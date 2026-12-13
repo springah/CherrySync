@@ -19,7 +19,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #
 # NO_ICON: if set to anything, do not use icon.
 # NO_NACP: if set to anything, no .nacp file is generated.
-APP_TITLE	:=	SilkSync
+APP_TITLE	:=	CherrySync
 APP_AUTHOR	:=	notrealryan
 APP_VERSION	:=	1.0.0
 # ICON is the filename of the icon (.jpg), relative to the project folder.
@@ -36,7 +36,7 @@ APP_VERSION	:=	1.0.0
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
-TARGET		:=	SilkSync
+TARGET		:=	CherrySync
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data

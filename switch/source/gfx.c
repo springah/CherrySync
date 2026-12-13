@@ -10,7 +10,7 @@ typedef struct { u32 cp; u16 x, y, w, h; s16 ox, oy, adv; } Glyph;
 typedef struct { u16 line, ascent, count, aw, ah; Glyph *g; u8 *atlas; Glyph *ascii[128]; } Font;
 
 static Framebuffer fb;
-static u32 *back, *bgImg, *logoImg, *icons[ICO_COUNT];
+static u32 *back, *bgImg, *logoImg, *wordImg, *icons[ICO_COUNT];
 static Font fonts[F_COUNT];
 static const char *fontFiles[F_COUNT] = { "romfs:/f_title.bin", "romfs:/f_head.bin", "romfs:/f_big.bin",
                                           "romfs:/f_body.bin", "romfs:/f_bold.bin", "romfs:/f_small.bin" };
@@ -46,6 +46,7 @@ bool gfxInit(void) {
     size_t n;
     bgImg = loadFile("romfs:/bg.rgba", &n);   if (bgImg && n != SCR_W * SCR_H * 4) { free(bgImg); bgImg = NULL; }
     logoImg = loadFile("romfs:/logo112.rgba", &n); if (logoImg && n != 112 * 112 * 4) { free(logoImg); logoImg = NULL; }
+    wordImg = loadFile("romfs:/wordmark.rgba", &n); if (wordImg && n != WORD_W * WORD_H * 4) { free(wordImg); wordImg = NULL; }
     static const char *icoFiles[ICO_COUNT] = { "romfs:/ico_mask.rgba", "romfs:/ico_rosary.rgba", "romfs:/ico_shard.rgba" };
     for (int i = 0; i < ICO_COUNT; i++) { icons[i] = loadFile(icoFiles[i], &n); if (icons[i] && n != ICO_SIZE * ICO_SIZE * 4) { free(icons[i]); icons[i] = NULL; } }
     for (int i = 0; i < F_COUNT; i++) if (!loadFont(&fonts[i], fontFiles[i])) return false;
@@ -106,6 +107,12 @@ void drawLogo(int x, int y) {
     if (!logoImg) return;
     const u8 *p = (const u8 *)logoImg;
     for (int j = 0; j < 112; j++) for (int i = 0; i < 112; i++, p += 4) blend(x + i, y + j, COL(p[0], p[1], p[2], 255), p[3]);
+}
+
+void drawWordmark(int x, int y) {
+    if (!wordImg) return;
+    const u8 *p = (const u8 *)wordImg;
+    for (int j = 0; j < WORD_H; j++) for (int i = 0; i < WORD_W; i++, p += 4) blend(x + i, y + j, COL(p[0], p[1], p[2], 255), p[3]);
 }
 
 void drawIcon(IconId id, int x, int y) {
@@ -178,7 +185,7 @@ static int wrapText(FontId f, int x, int y, int maxW, Col c, const char *s, int 
 }
 int drawTextWrap(FontId f, int x, int y, int maxW, Col c, const char *s) { return wrapText(f, x, y, maxW, c, s, 1 << 30, true) * fonts[f].line; }
 int drawTextWrapN(FontId f, int x, int y, int maxW, Col c, const char *s, int maxLines) { return wrapText(f, x, y, maxW, c, s, maxLines, true); }
-int wrapLines(FontId f, int maxW, const char *s) { return wrapText(f, 0, 0, maxW, C_BONE, s, 1 << 30, false); }
+int wrapLines(FontId f, int maxW, const char *s) { return wrapText(f, 0, 0, maxW, C_TEXT, s, 1 << 30, false); }
 // Ink box of a string (pixels relative to the pen position at the top of the line).
 static void inkBox(FontId f, const char *s, int *x0, int *x1, int *y0, int *y1) {
     int pen = 0; *x0 = *y0 = 1 << 20; *x1 = *y1 = -(1 << 20);
@@ -198,21 +205,26 @@ static void inkBox(FontId f, const char *s, int *x0, int *x1, int *y0, int *y1) 
 int buttonWidth(const char *label) { return 2 * BTN_R + 10 + textWidth(F_BODY, label); }
 // A round controller button with its letter centred on the circle, followed by the label; the circle is
 // centred on the label's capital letters so both sit on the same line. y = top of the label's line.
-void drawButton(int x, int y, const char *letter, const char *label, int *outW) {
+static void button(int x, int y, const char *letter, const char *label, Col disc, Col ink, Col text) {
     int hx0, hx1, hy0, hy1; inkBox(F_BODY, "H", &hx0, &hx1, &hy0, &hy1);
     float cy = y + (hy0 + hy1) / 2.0f, cx = x + BTN_R;
-    fillCircle(cx, cy, BTN_R, C_BONE);
+    fillCircle(cx, cy, BTN_R, disc);
     int lx0, lx1, ly0, ly1; inkBox(F_BOLD, letter, &lx0, &lx1, &ly0, &ly1);
-    drawText(F_BOLD, (int)(cx - (lx0 + lx1) / 2.0f + 0.5f), (int)(cy - (ly0 + ly1) / 2.0f + 0.5f), C_DEEP, letter);
-    drawText(F_BODY, x + 2 * BTN_R + 10, y, C_BONE, label);
+    drawText(F_BOLD, (int)(cx - (lx0 + lx1) / 2.0f + 0.5f), (int)(cy - (ly0 + ly1) / 2.0f + 0.5f), ink, letter);
+    drawText(F_BODY, x + 2 * BTN_R + 10, y, text, label);
+}
+void drawButton(int x, int y, const char *letter, const char *label, int *outW) {
+    button(x, y, letter, label, C_TEXT, RGBA(T_CARD, 255), C_TEXT);
     if (outW) *outW = buttonWidth(label);
 }
 // The footer: a darker strip along the bottom with the button hints spaced evenly and centred.
 void drawHintBar(const char *const *letters, const char *const *labels, int n) {
-    const int top = 646, gap = 48;
-    fillRect(0, top, SCR_W, SCR_H - top, COL(8, 3, 5, 150));
-    fillRect(0, top, SCR_W, 1, COL(196, 40, 58, 110));
-    int total = gap * (n - 1); for (int i = 0; i < n; i++) total += buttonWidth(labels[i]);
+    const int top = 646; int gap = 48;
+    fillRect(0, top, SCR_W, SCR_H - top, C_FOOTER);
+    fillRect(0, top, SCR_W, 1, RGBA(T_CREAM, 70));
+    int total = 0; for (int i = 0; i < n; i++) total += buttonWidth(labels[i]);
+    if (n > 1 && total + gap * (n - 1) > SCR_W - 48) { gap = (SCR_W - 48 - total) / (n - 1); if (gap < 14) gap = 14; }   // many hints: sit closer together
+    total += gap * (n - 1);
     int x = (SCR_W - total) / 2, y = top + (SCR_H - top) / 2 - fontLine(F_BODY) / 2;
-    for (int i = 0; i < n; i++) { drawButton(x, y, letters[i], labels[i], NULL); x += buttonWidth(labels[i]) + gap; }
+    for (int i = 0; i < n; i++) { button(x, y, letters[i], labels[i], C_PAGE, C_BTN_INK, C_PAGE); x += buttonWidth(labels[i]) + gap; }
 }

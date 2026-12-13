@@ -1,12 +1,15 @@
-// SilkSync PC companion: syncs the Hollow Knight: Silksong save with the SilkSync Switch homebrew
+// CherrySync PC companion: syncs the Hollow Knight: Silksong save with the CherrySync Switch homebrew
 // over Wi-Fi. Converts between the Switch (plain JSON) and PC (AES-wrapped) formats, backs up
 // whatever it is about to replace, and syncs achievements both ways.
 //
-//   SilkSync.exe [--minimized]        run the app (window + tray; listens on TCP/UDP 47810)
-//   SilkSync.exe --steam list         print Steam's unlocked Silksong achievements (child process)
-//   SilkSync.exe --steam unlock A B   unlock achievements A B on Steam (child process)
-//   SilkSync.exe --test-push <dir> <pcDir>            apply an extracted Switch save to a PC folder (no Steam)
-//   SilkSync.exe --test-pull <dir> <pcDir> <outDir>   build what the Switch would receive (no Steam)
+//   CherrySync.exe [--minimized]        run the app (window + tray; listens on TCP/UDP 47810)
+//   CherrySync.exe --steam <appId> list         print Steam's unlocked achievements for that game (child process)
+//   CherrySync.exe --steam <appId> unlock A B   unlock achievements A B on Steam (child process)
+//   CherrySync.exe --test-slots                         print each game's PC save folder and slots (changes nothing)
+//   CherrySync.exe --test-push <dir> <pcDir>            apply an extracted Switch save to a PC folder (no Steam)
+//   CherrySync.exe --test-pull <dir> <pcDir> <outDir>   build what the Switch would receive (no Steam)
+//   The --test-* modes are for Silksong; add "--game hk" for Hollow Knight. Their output only shows when redirected
+//   (e.g. "| Out-String"), because CherrySync.exe is a window app.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -25,11 +28,32 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyTitle("SilkSync")]
-[assembly: System.Reflection.AssemblyProduct("SilkSync")]
+[assembly: System.Reflection.AssemblyTitle("CherrySync")]
+[assembly: System.Reflection.AssemblyProduct("CherrySync")]
 [assembly: System.Reflection.AssemblyDescription("Hollow Knight: Silksong save sync between Switch and PC")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
 [assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+
+// The games CherrySync knows. Id is what the Switch app sends at the start of a request (commands 11-16);
+// commands 1-6 carry no game and mean Silksong, so an older Switch app keeps working.
+class Game {
+    public int Id; public long AppId;
+    public string Name, Short;          // "Hollow Knight", and "hk" for --game on the command line
+    public string PcFolder;             // under %USERPROFILE%\AppData\LocalLow\Team Cherry
+    public bool SteamIdFolder;          // saves are in a numeric (Steam ID) subfolder of PcFolder
+    public string[] Processes;          // process names of the running game
+    public string BackupFolder;         // subfolder of "backups" ("" = backups itself, where Silksong's always were)
+    public string AreasRes, Stat3Key;   // area table resource; the third stat shown (shell shards / essence)
+    public bool AreaFromMapZone;        // area = the save's mapZone number rather than its respawn scene
+    public bool Achievements;           // achievement sync is known to work for this game
+    public static readonly Game Silksong = new Game { Id = 0, AppId = 1030300, Name = "Silksong", Short = "silksong", PcFolder = "Hollow Knight Silksong", SteamIdFolder = true,
+        Processes = new[] { "Hollow Knight Silksong" }, BackupFolder = "", AreasRes = "areas.txt", Stat3Key = "\"ShellShards\":", Achievements = true };
+    public static readonly Game HollowKnight = new Game { Id = 1, AppId = 367520, Name = "Hollow Knight", Short = "hk", PcFolder = "Hollow Knight", SteamIdFolder = false,
+        Processes = new[] { "hollow_knight", "Hollow Knight" }, BackupFolder = "Hollow Knight", AreasRes = "areas_hk.txt", Stat3Key = "\"dreamOrbs\":", AreaFromMapZone = true, Achievements = true };
+    public static readonly Game[] All = { Silksong, HollowKnight };
+    public static Game ById(int id) { return All.FirstOrDefault(g => g.Id == id); }
+    public static Game ByShort(string s) { return All.FirstOrDefault(g => string.Equals(g.Short, s, StringComparison.OrdinalIgnoreCase)); }
+}
 
 static class Crypt {
     static readonly byte[] Key = Encoding.UTF8.GetBytes("UKu52ePUBwetZ9wNX88o54dnfKRu0T1l");
@@ -75,11 +99,22 @@ static class Convert2 {
     static void CheckJson(byte[] b) {
         string s = Utf8(b).TrimEnd();
         if (!(s.StartsWith("{") && s.EndsWith("}")) || (s.IndexOf("\"playerData\"", StringComparison.Ordinal) < 0 && s.IndexOf("\"saveGameData\"", StringComparison.Ordinal) < 0))
-            throw new InvalidDataException("not a Silksong save");
+            throw new InvalidDataException("not a Hollow Knight or Silksong save");
     }
     // Hash = FNV-1a 64 of the save's plain JSON (the Switch app computes the same), so "same save" means identical data.
     public class Info { public double Pct, Hours; public string Version = "?", Area = ""; public ulong Hash; public int Masks, Rosaries, Shards; }
-    public static ulong Fnv(byte[] b) { ulong h = 14695981039346656037UL; foreach (var x in b) { h ^= x; h *= 1099511628211UL; } return h; }
+    // The slot number inside the save is left out of the hash, so a copy that sits in another slot still counts as the same save.
+    public static ulong Fnv(byte[] b) {
+        int i, e; ProfileIdRange(Encoding.GetEncoding(28591).GetString(b), out i, out e);
+        ulong h = 14695981039346656037UL;
+        for (int k = 0; k < b.Length; k++) { if (k >= i && k < e) continue; h ^= b[k]; h *= 1099511628211UL; }
+        return h;
+    }
+    // Where the save's slot number ("profileID") is, in a Latin-1 view of the file (one char per byte); i = e if there is none.
+    static void ProfileIdRange(string s, out int i, out int e) {
+        i = Find(s, "\"profileID\":"); if (i < 0) i = s.Length;
+        e = i; while (e < s.Length && s[e] >= '0' && s[e] <= '9') e++;
+    }
     // Exact play time: "28h 24m 13s".
     public static long Secs(double hours) { return (long)Math.Round(hours * 3600); }
     public static string Hm(double hours) { long t = Secs(hours); return string.Format(Inv, "{0}h {1:00}m {2:00}s", t / 3600, t / 60 % 60, t % 60); }
@@ -91,14 +126,16 @@ static class Convert2 {
         string amount = t < 60 ? t + "s" : t < 3600 ? string.Format(Inv, "{0}m {1:00}s", t / 60, t % 60) : string.Format(Inv, "{0}h {1:00}m {2:00}s", t / 3600, t / 60 % 60, t % 60);
         return amount + (d < 0 ? " older" : " newer");
     }
-    public static Info Read(byte[] plain) {
+    // Rosaries = the currency (geo in Hollow Knight); Shards = the game's third stat (shell shards / essence).
+    public static Info Read(byte[] plain, Game g) {
         string s = Utf8(plain); var v = Str(s, "\"version\":\""); if (string.IsNullOrEmpty(v)) v = "?";
-        var scene = Str(s, "\"respawnScene\":\"") ?? ""; var code = Str(s, "\"currentArea\":\"") ?? "";
+        string area;
+        if (g.AreaFromMapZone) area = Areas.Name(g, ((int)Num(s, "\"mapZone\":")).ToString(Inv), "");
+        else area = Areas.Name(g, Str(s, "\"respawnScene\":\"") ?? "", Str(s, "\"currentArea\":\"") ?? "");
         return new Info { Pct = Num(s, "\"completionPercentage\":"), Hours = Num(s, "\"playTime\":") / 3600, Version = v, Hash = Fnv(plain),
-                          Masks = (int)Num(s, "\"maxHealth\":"), Rosaries = (int)Num(s, "\"geo\":"), Shards = (int)Num(s, "\"ShellShards\":"),
-                          Area = Areas.Name(scene, code) };
+                          Masks = (int)Num(s, "\"maxHealth\":"), Rosaries = (int)Num(s, "\"geo\":"), Shards = (int)Num(s, g.Stat3Key), Area = area };
     }
-    public static string Summary(byte[] plain) { var i = Read(plain); return string.Format(Inv, "{0:0}%, {1} (v{2})", i.Pct, Hm(i.Hours), i.Version); }
+    public static string Summary(byte[] plain, Game g) { var i = Read(plain, g); return string.Format(Inv, "{0:0}%, {1} (v{2})", i.Pct, Hm(i.Hours), i.Version); }
     public static readonly IFormatProvider Inv = System.Globalization.CultureInfo.InvariantCulture;
     // Where a key's value starts. Looks at the player's own data first (depth 2, i.e. {"playerData":{ here }}), because
     // the same names also appear in nested records (e.g. a second "ShellShards" with another number).
@@ -120,6 +157,14 @@ static class Convert2 {
         var m = Regex.Match(s.Substring(i, Math.Min(40, s.Length - i)), "^-?[0-9.Ee+-]+");
         double d; return m.Success && double.TryParse(m.Value, System.Globalization.NumberStyles.Float, Inv, out d) ? d : 0;
     }
+    // A save records which slot it belongs to ("profileID"); a copy into another slot gets that slot's number.
+    // Every other byte stays as it was.
+    public static byte[] SetProfileId(byte[] plain, int slot) {
+        var l1 = Encoding.GetEncoding(28591); string s = l1.GetString(plain);   // Latin-1: one char per byte
+        int i, e; ProfileIdRange(s, out i, out e);
+        if (e == i) return plain;
+        return l1.GetBytes(s.Substring(0, i) + slot.ToString(Inv) + s.Substring(e));
+    }
     // Compares "1.0.30000"-style versions; returns >0 if a is newer.
     public static int CompareVersion(string a, string b) {
         var x = (a ?? "").Split('.'); var y = (b ?? "").Split('.');
@@ -133,24 +178,27 @@ static class Convert2 {
 
 // Where a save is: the region of its respawn scene (areas.txt, shared with the Switch app), else the
 // save's currentArea code made readable ("BONE_FOREST" -> "Bone Forest").
+// Hollow Knight's table (areas_hk.txt) is keyed by the save's mapZone number instead of a scene.
 static class Areas {
-    static Dictionary<string, string> exact; static List<KeyValuePair<string, string>> prefixes;
-    static void Load() {
-        exact = new Dictionary<string, string>(StringComparer.Ordinal); prefixes = new List<KeyValuePair<string, string>>();
-        var st = typeof(Areas).Assembly.GetManifestResourceStream("areas.txt"); if (st == null) return;
+    class Table { public Dictionary<string, string> Exact = new Dictionary<string, string>(StringComparer.Ordinal); public List<KeyValuePair<string, string>> Prefixes = new List<KeyValuePair<string, string>>(); }
+    static readonly Dictionary<Game, Table> tables = new Dictionary<Game, Table>();
+    static Table Load(Game g) {
+        var t = new Table();
+        var st = typeof(Areas).Assembly.GetManifestResourceStream(g.AreasRes); if (st == null) return t;
         using (var r = new StreamReader(st, Encoding.UTF8))
             for (string line; (line = r.ReadLine()) != null; ) {
                 if (line.StartsWith("#") || !line.Contains("\t")) continue;
                 var kv = line.Split('\t');
-                if (kv[0].EndsWith("*")) prefixes.Add(new KeyValuePair<string, string>(kv[0].TrimEnd('*'), kv[1])); else exact[kv[0]] = kv[1];
+                if (kv[0].EndsWith("*")) t.Prefixes.Add(new KeyValuePair<string, string>(kv[0].TrimEnd('*'), kv[1])); else t.Exact[kv[0]] = kv[1];
             }
-        prefixes = prefixes.OrderByDescending(p => p.Key.Length).ToList();
+        t.Prefixes = t.Prefixes.OrderByDescending(p => p.Key.Length).ToList();
+        return t;
     }
-    public static string Name(string scene, string code) {
-        if (exact == null) Load();
+    public static string Name(Game g, string scene, string code) {
+        Table t; lock (tables) { if (!tables.TryGetValue(g, out t)) tables[g] = t = Load(g); }
         string r;
-        if (scene != "" && exact.TryGetValue(scene, out r)) return r;
-        foreach (var p in prefixes) if (scene.StartsWith(p.Key, StringComparison.Ordinal)) return p.Value;
+        if (scene != "" && t.Exact.TryGetValue(scene, out r)) return r;
+        foreach (var p in t.Prefixes) if (scene.StartsWith(p.Key, StringComparison.Ordinal)) return p.Value;
         return string.Join(" ", code.Split(new[] { '_' }, StringSplitOptions.RemoveEmptyEntries).Select(w => w.Substring(0, 1) + w.Substring(1).ToLowerInvariant()));
     }
 }
@@ -191,21 +239,21 @@ static class Achievements {
 // Talks to Steam through Steam Achievement Manager's SAM.API.dll, in a child process so that
 // Steam stops showing "playing Silksong" as soon as it exits.
 static class SteamAch {
-    public const long AppId = 1030300;
     public static string SteamPath() {
         using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam")) return k == null ? null : ((string)k.GetValue("SteamPath") ?? "").Replace('/', '\\');
     }
-    public static List<string> SchemaNames() {
-        var path = Path.Combine(SteamPath() ?? "", @"appcache\stats\UserGameStatsSchema_" + AppId + ".bin");
+    public static List<string> SchemaNames(long appId) {
+        var path = Path.Combine(SteamPath() ?? "", @"appcache\stats\UserGameStatsSchema_" + appId + ".bin");
         var names = new List<string>();
         int i = 0; Kv.Walk(File.ReadAllBytes(path), ref i, "", (k, v) => { if (k.EndsWith("/name") && k.Contains("/bits/") && v is string) names.Add((string)v); });
         return names;
     }
-    public static int Run(string[] args) {  // child process
+    public static int Run(string[] args) {  // child process: --steam <appId> list | unlock A B ...
         try {
-            var names = SchemaNames();
+            long appId; if (args.Length < 3 || !long.TryParse(args[1], out appId)) { Console.WriteLine("ERROR bad arguments"); return 1; }
+            var names = SchemaNames(appId);
             var client = new SAM.API.Client();
-            client.Initialize(AppId);
+            client.Initialize(appId);
             var cb = client.CreateAndRegisterCallback<SAM.API.Callbacks.UserStatsReceived>();
             bool got = false; int result = 0;
             cb.OnRun += p => { got = true; result = p.Result; };
@@ -214,8 +262,8 @@ static class SteamAch {
             if (!got || result != 1) { Console.WriteLine("ERROR Steam did not return your achievements (result " + result + ")"); return 2; }
             var unlocked = new HashSet<string>();
             foreach (var n in names) { bool a; if (client.SteamUserStats.GetAchievement(n, out a) && a) unlocked.Add(n); }
-            if (args.Length > 1 && args[1] == "unlock") {
-                var todo = args.Skip(2).Where(n => names.Contains(n) && !unlocked.Contains(n)).ToList();
+            if (args[2] == "unlock") {
+                var todo = args.Skip(3).Where(n => names.Contains(n) && !unlocked.Contains(n)).ToList();
                 foreach (var n in todo) if (client.SteamUserStats.SetAchievement(n, true)) Console.WriteLine("NEW " + n);
                 if (todo.Count > 0 && !client.SteamUserStats.StoreStats()) { Console.WriteLine("ERROR StoreStats failed"); return 3; }
                 for (int t = 0; t < 10; t++) { client.RunCallbacks(false); Thread.Sleep(100); }
@@ -225,10 +273,10 @@ static class SteamAch {
             return 0;
         } catch (Exception e) { Console.WriteLine("ERROR " + e.Message.Replace('\n', ' ')); return 1; }
     }
-    public static bool Call(IEnumerable<string> args, out HashSet<string> have, out List<string> fresh, out string error) {
+    public static bool Call(Game g, IEnumerable<string> args, out HashSet<string> have, out List<string> fresh, out string error) {
         have = new HashSet<string>(); fresh = new List<string>(); error = null;
         if (Process.GetProcessesByName("steam").Length == 0) { error = "Steam is not running"; return false; }
-        var psi = new ProcessStartInfo(Application.ExecutablePath, "--steam " + string.Join(" ", args)) {
+        var psi = new ProcessStartInfo(Application.ExecutablePath, "--steam " + g.AppId + " " + string.Join(" ", args)) {
             UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true, WorkingDirectory = Sync.AppDir };
         using (var p = Process.Start(psi)) {
             var read = p.StandardOutput.ReadToEndAsync();
@@ -290,36 +338,39 @@ static class Archive {  // u32 count, then (u16 nameLen, name, u32 size, data)*
     }
 }
 
-class SlotInfo { public int Slot; public Convert2.Info Info; public DateTime Saved; }
+class SlotInfo { public Game Game; public int Slot; public Convert2.Info Info; public DateTime Saved; }
 
 static class Sync {
     public static readonly Regex UserFile = new Regex("^user([1-4])\\.dat$"), RestoreFile = new Regex("^Restore_Points([1-4])/[^/]+\\.dat$");
     public static readonly string AppDir = Path.GetDirectoryName(Application.ExecutablePath);
-    // Where backups and the log go: next to SilkSync.exe when that folder is writable, else %LOCALAPPDATA%\SilkSync.
+    // Where backups and the log go: next to CherrySync.exe when that folder is writable, else %LOCALAPPDATA%\CherrySync.
     public static string Root = PickDataDir();
     static string PickDataDir() {
-        try { var t = Path.Combine(AppDir, ".silksync-write-test"); File.WriteAllText(t, ""); File.Delete(t); return AppDir; }
-        catch { var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SilkSync"); Directory.CreateDirectory(d); return d; }
+        try { var t = Path.Combine(AppDir, ".cherrysync-write-test"); File.WriteAllText(t, ""); File.Delete(t); return AppDir; }
+        catch { var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CherrySync"); Directory.CreateDirectory(d); return d; }
     }
     public static string BackupRoot { get { return Path.Combine(Root, "backups"); } }
+    // Silksong's backups are in "backups" itself (as before there was a second game); other games get a subfolder.
+    public static string BackupRootOf(Game g) { return g.BackupFolder == "" ? BackupRoot : Path.Combine(BackupRoot, g.BackupFolder); }
     const int KeepBackups = 30;
-    public static string BackupDir(string tag) {
-        var d = Path.Combine(BackupRoot, DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + " " + tag);
+    public static string BackupDir(Game g, string tag) {
+        var d = Path.Combine(BackupRootOf(g), DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + " " + tag);
         Directory.CreateDirectory(d); return d;
     }
-    public static void PruneBackups() {
+    public static void PruneBackups(Game g) {  // the newest 30 are kept for each game
         try {
-            var dirs = Directory.GetDirectories(BackupRoot).OrderBy(d => Path.GetFileName(d), StringComparer.Ordinal).ToList();
+            var dirs = Backups.Folders(g).OrderBy(d => Path.GetFileName(d), StringComparer.Ordinal).ToList();
             foreach (var d in dirs.Take(Math.Max(0, dirs.Count - KeepBackups))) Directory.Delete(d, true);
         } catch { }
     }
-    public static string FindPcSaveDir() {
-        var baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @"AppData\LocalLow\Team Cherry\Hollow Knight Silksong");
+    public static string FindPcSaveDir(Game g) {
+        var baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @"AppData\LocalLow\Team Cherry", g.PcFolder);
         if (!Directory.Exists(baseDir)) return null;
+        if (!g.SteamIdFolder) return baseDir;
         return Directory.GetDirectories(baseDir).Where(d => Regex.IsMatch(Path.GetFileName(d), "^[0-9]+$"))
             .OrderByDescending(d => Directory.GetFiles(d, "user*.dat").Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max()).FirstOrDefault();
     }
-    public static bool GameRunning() { return Process.GetProcessesByName("Hollow Knight Silksong").Length > 0; }
+    public static bool GameRunning(Game g) { return g.Processes.Any(p => Process.GetProcessesByName(p).Length > 0); }
     public static bool SteamRunning() { return Process.GetProcessesByName("steam").Length > 0; }
     static void CopyTree(string from, string to) {
         foreach (var f in Directory.GetFiles(from, "*", SearchOption.AllDirectories)) {
@@ -331,25 +382,26 @@ static class Sync {
     }
     static void WriteAtomic(string path, byte[] data) {  // never leaves a half-written save behind
         Directory.CreateDirectory(Path.GetDirectoryName(path));
-        var tmp = path + ".silksync-tmp"; File.WriteAllBytes(tmp, data);
+        var tmp = path + ".cherrysync-tmp"; File.WriteAllBytes(tmp, data);
         if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
     }
 
-    public static List<SlotInfo> PcSlots(string dir) {
+    public static List<SlotInfo> PcSlots(Game g) { return PcSlots(g, FindPcSaveDir(g)); }
+    public static List<SlotInfo> PcSlots(Game g, string dir) {
         var r = new List<SlotInfo>(); if (dir == null) return r;
         for (int s = 1; s <= 4; s++) {
             var f = Path.Combine(dir, "user" + s + ".dat"); if (!File.Exists(f)) continue;
-            try { r.Add(new SlotInfo { Slot = s, Info = Convert2.Read(Crypt.Decrypt(File.ReadAllBytes(f))), Saved = File.GetLastWriteTime(f) }); } catch { }
+            try { r.Add(new SlotInfo { Game = g, Slot = s, Info = Convert2.Read(Crypt.Decrypt(File.ReadAllBytes(f)), g), Saved = File.GetLastWriteTime(f) }); } catch { }
         }
         return r;
     }
-    public static string Hello() {
+    public static string Hello(Game g) {
         var sb = new StringBuilder();
         sb.Append("name=" + Environment.MachineName + "\n");
-        foreach (var s in PcSlots(FindPcSaveDir()))
+        foreach (var s in PcSlots(g))
             sb.AppendFormat(Convert2.Inv, "slot={0}|{1:0}|{2:0.00000}|{3}|{4:yyyy-MM-dd HH:mm}|{5}|{6:x16}|{7}|{8}|{9}\n", s.Slot, s.Info.Pct, s.Info.Hours, s.Info.Version, s.Saved, Clean(s.Info.Area), s.Info.Hash, s.Info.Masks, s.Info.Rosaries, s.Info.Shards);
-        if (GameRunning()) sb.Append("warn=Silksong is running on the PC. Close it before syncing.\n");
-        else if (!SteamRunning()) sb.Append("warn=Steam is not running on the PC, so achievements will not sync.\n");
+        if (GameRunning(g)) sb.Append("warn=" + g.Name + " is running on the PC. Close it before syncing.\n");
+        else if (g.Achievements && !SteamRunning()) sb.Append("warn=Steam is not running on the PC, so achievements will not sync.\n");
         return sb.ToString();
     }
     public static string Clean(string t) { return (t ?? "").Replace("|", "/").Replace("\t", " ").Replace("\n", " ").Replace(";", ","); }
@@ -358,11 +410,27 @@ static class Sync {
             ? string.Format("Note: the {0} save is from a newer game version (v{1}) than before (v{2}). Update the game if it won't load.\n", what, incoming, existing) : "";
     }
 
+    // Copying one slot into another (Switch-format files): keeps only slot src and its restore points, renamed to
+    // slot dst, plus shared.dat for the achievements. Nothing else is touched by the sync that follows, so the other
+    // slots on the receiving side stay as they are. src = dst = 0 means every slot as it is (the older Switch app).
+    public static Dictionary<string, byte[]> Remap(Dictionary<string, byte[]> files, int src, int dst) {
+        if (src == 0 && dst == 0) return files;
+        if (src < 1 || src > 4 || dst < 1 || dst > 4) throw new Exception("Bad slot number.");
+        byte[] user; if (!files.TryGetValue("user" + src + ".dat", out user)) throw new Exception("There is no save in slot " + src + ".");
+        var d = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        d["user" + dst + ".dat"] = src == dst ? user : Convert2.SetProfileId(user, dst);
+        string from = "Restore_Points" + src + "/", to = "Restore_Points" + dst + "/";
+        foreach (var kv in files) {
+            if (kv.Key.StartsWith(from, StringComparison.Ordinal) && RestoreFile.IsMatch(kv.Key)) d[to + kv.Key.Substring(from.Length)] = kv.Value;
+            else if (kv.Key == "shared.dat") d[kv.Key] = kv.Value;
+        }
+        return d;
+    }
     // Switch -> PC. Returns a message for the Switch screen.
-    public static string Push(Dictionary<string, byte[]> sw, string pcDir, bool steam, Action<string> log,
+    public static string Push(Game g, Dictionary<string, byte[]> sw, string pcDir, bool steam, Action<string> log,
                               string tag = "PC save before Switch import", bool keepIncoming = true) {
-        if (pcDir == null) throw new Exception("No Silksong save folder on this PC. Start the game on Steam once.");
-        if (GameRunning()) throw new Exception("Silksong is running on the PC. Close it and try again.");
+        if (pcDir == null) throw new Exception("No " + g.Name + " save folder on this PC. Start the game on Steam once.");
+        if (GameRunning(g)) throw new Exception(g.Name + " is running on the PC. Close it and try again.");
         var slots = sw.Keys.Select(k => UserFile.Match(k)).Where(m => m.Success).Select(m => m.Groups[1].Value).ToList();
         if (slots.Count == 0) throw new Exception("The Switch save has no user1-4.dat.");
         var outFiles = new Dictionary<string, byte[]>();  // convert everything first; nothing is written if any file fails
@@ -376,10 +444,10 @@ static class Sync {
         var msg = new StringBuilder();
         foreach (var s in slots) {
             var old = Path.Combine(pcDir, "user" + s + ".dat");
-            if (File.Exists(old)) try { msg.Append(VersionNote("Switch", Convert2.Read(sw["user" + s + ".dat"]).Version, Convert2.Read(Crypt.Decrypt(File.ReadAllBytes(old))).Version)); } catch { }
+            if (File.Exists(old)) try { msg.Append(VersionNote("Switch", Convert2.Read(sw["user" + s + ".dat"], g).Version, Convert2.Read(Crypt.Decrypt(File.ReadAllBytes(old)), g).Version)); } catch { }
         }
-        var bak = BackupDir(tag); CopyTree(pcDir, Path.Combine(bak, "pc")); if (keepIncoming) Save(sw, Path.Combine(bak, "from switch"));
-        log("PC save backed up to " + bak); PruneBackups();
+        var bak = BackupDir(g, tag); CopyTree(pcDir, Path.Combine(bak, "pc")); if (keepIncoming) Save(sw, Path.Combine(bak, "from switch"));
+        log("PC save backed up to " + bak); PruneBackups(g);
         foreach (var s in slots) {  // restore points of synced slots are replaced as a set
             var rp = Path.Combine(pcDir, "Restore_Points" + s);
             if (Directory.Exists(rp)) foreach (var f in Directory.GetFiles(rp, "*.dat"))
@@ -387,11 +455,11 @@ static class Sync {
         }
         foreach (var kv in outFiles) WriteAtomic(Path.Combine(pcDir, kv.Key.Replace('/', '\\')), kv.Value);
         foreach (var kv in outFiles) if (!File.ReadAllBytes(Path.Combine(pcDir, kv.Key.Replace('/', '\\'))).SequenceEqual(kv.Value)) throw new Exception("Write check failed for " + kv.Key + ". The backup is in " + bak);
-        foreach (var s in slots) msg.Insert(0, string.Format("PC slot {0} is now {1}.\n", s, Convert2.Summary(sw["user" + s + ".dat"])));
-        if (steam && sw.ContainsKey("shared.dat")) {
+        foreach (var s in slots) msg.Insert(0, string.Format("PC slot {0} is now {1}.\n", s, Convert2.Summary(sw["user" + s + ".dat"], g)));
+        if (steam && g.Achievements && sw.ContainsKey("shared.dat")) {
             var want = Achievements.FromSwitchShared(sw["shared.dat"]);
             HashSet<string> have; List<string> fresh; string err;
-            if (SteamAch.Call(new[] { "unlock" }.Concat(want), out have, out fresh, out err))
+            if (SteamAch.Call(g, new[] { "unlock" }.Concat(want), out have, out fresh, out err))
                 msg.AppendFormat("Steam achievements: {0} new{1}, {2} total.\n", fresh.Count, fresh.Count > 0 ? " (" + string.Join(", ", fresh) + ")" : "", have.Count);
             else msg.Append("Steam achievements skipped: " + err + ".\n");
         }
@@ -416,14 +484,14 @@ static class Sync {
         return src;
     }
     // PC -> Switch. sw = the Switch's current save. Returns the archive the Switch should apply.
-    public static Dictionary<string, byte[]> Pull(Dictionary<string, byte[]> sw, string pcDir, bool steam, Action<string> log) {
-        if (pcDir == null) throw new Exception("No Silksong save on this PC.");
-        if (steam && GameRunning()) throw new Exception("Silksong is running on the PC. Close it first so the save is complete.");
-        return PullFrom(sw, PcAsSwitch(pcDir), pcDir, steam, log, "");
+    public static Dictionary<string, byte[]> Pull(Game g, Dictionary<string, byte[]> sw, string pcDir, bool steam, Action<string> log, int src = 0, int dst = 0) {
+        if (pcDir == null) throw new Exception("No " + g.Name + " save on this PC.");
+        if (steam && GameRunning(g)) throw new Exception(g.Name + " is running on the PC. Close it first so the save is complete.");
+        return PullFrom(g, sw, Remap(PcAsSwitch(pcDir), src, dst), pcDir, steam, log, "");
     }
     // Builds what the Switch applies from src (Switch-format user*.dat + restore points): the slots in src
     // replace the Switch's, their restore points are replaced as a set, and achievements are only ever added.
-    public static Dictionary<string, byte[]> PullFrom(Dictionary<string, byte[]> sw, Dictionary<string, byte[]> src, string pcDir, bool steam, Action<string> log, string note) {
+    public static Dictionary<string, byte[]> PullFrom(Game g, Dictionary<string, byte[]> sw, Dictionary<string, byte[]> src, string pcDir, bool steam, Action<string> log, string note) {
         var outFiles = new Dictionary<string, byte[]>(StringComparer.Ordinal); var del = new List<string>(); var msg = new StringBuilder(note);
         var slots = src.Keys.Select(k => UserFile.Match(k)).Where(m => m.Success).Select(m => m.Groups[1].Value).OrderBy(x => x).ToList();
         if (slots.Count == 0) throw new Exception("No save slots to send.");
@@ -433,56 +501,56 @@ static class Sync {
         }
         foreach (var s in slots) {
             foreach (var k in sw.Keys.Where(k => k.StartsWith("Restore_Points" + s + "/") && !outFiles.ContainsKey(k))) del.Add(k);
-            msg.AppendFormat("Switch slot {0} is now {1}.\n", s, Convert2.Summary(outFiles["user" + s + ".dat"]));
-            byte[] old; if (sw.TryGetValue("user" + s + ".dat", out old)) try { msg.Append(VersionNote("PC", Convert2.Read(outFiles["user" + s + ".dat"]).Version, Convert2.Read(old).Version)); } catch { }
+            msg.AppendFormat("Switch slot {0} is now {1}.\n", s, Convert2.Summary(outFiles["user" + s + ".dat"], g));
+            byte[] old; if (sw.TryGetValue("user" + s + ".dat", out old)) try { msg.Append(VersionNote("PC", Convert2.Read(outFiles["user" + s + ".dat"], g).Version, Convert2.Read(old, g).Version)); } catch { }
         }
-        if (sw.ContainsKey("shared.dat")) {  // achievements: Steam + PC local record -> Switch list
-            var known = SafeSchema(); var want = new HashSet<string>();
+        if (g.Achievements && sw.ContainsKey("shared.dat")) {  // achievements: Steam + PC local record -> Switch list
+            var known = SafeSchema(g); var want = new HashSet<string>();
             var pcShared = pcDir == null ? null : Path.Combine(pcDir, "shared.dat");
             if (pcShared != null && File.Exists(pcShared) && known.Count > 0) try { want.UnionWith(Achievements.FromPcShared(File.ReadAllBytes(pcShared), known)); } catch { }
             if (steam) {
                 HashSet<string> have; List<string> fresh; string err;
-                if (SteamAch.Call(new[] { "list" }, out have, out fresh, out err)) want.UnionWith(have);
+                if (SteamAch.Call(g, new[] { "list" }, out have, out fresh, out err)) want.UnionWith(have);
                 else msg.Append("(Steam not checked: " + err + ")\n");
             }
             List<string> added; var ns = Achievements.AddToSwitchShared(sw["shared.dat"], want, out added);
             if (added.Count > 0) outFiles["shared.dat"] = ns;
             msg.AppendFormat("Switch achievements: {0} added{1}.\n", added.Count, added.Count > 0 ? " (" + string.Join(", ", added) + ")" : "");
         }
-        var bak = BackupDir("Switch save before PC import"); Save(sw, Path.Combine(bak, "switch (before)")); Save(outFiles, Path.Combine(bak, "sent to switch"));
-        log("Switch save backed up to " + bak); PruneBackups();
+        var bak = BackupDir(g, "Switch save before PC import"); Save(sw, Path.Combine(bak, "switch (before)")); Save(outFiles, Path.Combine(bak, "sent to switch"));
+        log("Switch save backed up to " + bak); PruneBackups(g);
         var result = outFiles.ToList();
         if (del.Count > 0) result.Add(new KeyValuePair<string, byte[]>("__delete__", Encoding.UTF8.GetBytes(string.Join("\n", del))));
         result.Add(new KeyValuePair<string, byte[]>("__message__", Encoding.UTF8.GetBytes(msg.ToString().TrimEnd())));
         return result.ToDictionary(k => k.Key, k => k.Value);
     }
-    static HashSet<string> SafeSchema() { try { return new HashSet<string>(SteamAch.SchemaNames()); } catch { return new HashSet<string>(); } }
+    static HashSet<string> SafeSchema(Game g) { try { return new HashSet<string>(SteamAch.SchemaNames(g.AppId)); } catch { return new HashSet<string>(); } }
 }
 
 // Saved copies in the backups folder. A "snapshot" is one save inside a backup folder:
 //   <folder>/pc              the PC save (PC format) as it was before something replaced it
 //   <folder>/from switch     the Switch save the PC received
 //   <folder>/switch (before) the Switch save as it was before the PC replaced it
-class Snap { public string Id, When, Kind, Label; public List<Tuple<int, Convert2.Info>> Slots = new List<Tuple<int, Convert2.Info>>();
+class Snap { public Game Game; public string Id, When, Kind, Label; public List<Tuple<int, Convert2.Info>> Slots = new List<Tuple<int, Convert2.Info>>();
     public string Summary { get { var t = Slots[0]; return string.Format(Convert2.Inv, "Slot {0}:  {1:0}%  \u00B7  {2}", t.Item1, t.Item2.Pct, Convert2.Hm(t.Item2.Hours)) + (Slots.Count > 1 ? "  (+ more slots)" : ""); } }
     public string Area { get { return Slots[0].Item2.Area; } } }
 static class Backups {
     static readonly string[][] Subs = { new[] { "pc", "pc", "" }, new[] { "from switch", "switch", "The Switch save that was sent to this PC" },
                                         new[] { "switch (before)", "switch", "Taken just before the PC's save replaced it" } };
-    public static List<Snap> List() {
+    public static List<Snap> ListAll() { return Game.All.SelectMany(g => List(g)).OrderByDescending(s => s.Id, StringComparer.Ordinal).ToList(); }  // newest first
+    public static List<Snap> List(Game g) {
         var r = new List<Snap>();
-        if (!Directory.Exists(Sync.BackupRoot)) return r;
-        foreach (var dir in Directory.GetDirectories(Sync.BackupRoot).OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)) {
+        foreach (var dir in Folders(g).OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)) {
             string name = Path.GetFileName(dir); DateTime t;
             if (name.Length < 20 || !DateTime.TryParseExact(name.Substring(0, 19), "yyyy-MM-dd_HH-mm-ss", Convert2.Inv, System.Globalization.DateTimeStyles.None, out t)) continue;
             string tag = name.Substring(20);
             foreach (var sub in Subs) {
                 var path = Path.Combine(dir, sub[0]); if (!Directory.Exists(path)) continue;
-                var snap = new Snap { Id = name + "/" + sub[0], When = t.ToString("yyyy-MM-dd HH:mm"), Kind = sub[1],
+                var snap = new Snap { Game = g, Id = name + "/" + sub[0], When = t.ToString("yyyy-MM-dd HH:mm"), Kind = sub[1],
                     Label = sub[0] != "pc" ? sub[2] : tag.EndsWith("restoring a backup") ? "Taken just before a backup was restored" : "Taken just before the Switch's save replaced it" };
                 for (int s = 1; s <= 4; s++) {
                     var f = Path.Combine(path, "user" + s + ".dat"); if (!File.Exists(f)) continue;
-                    try { var b = File.ReadAllBytes(f); snap.Slots.Add(Tuple.Create(s, Convert2.Read(sub[1] == "pc" ? Crypt.Decrypt(b) : b))); } catch { }
+                    try { var b = File.ReadAllBytes(f); snap.Slots.Add(Tuple.Create(s, Convert2.Read(sub[1] == "pc" ? Crypt.Decrypt(b) : b, g))); } catch { }
                 }
                 if (snap.Slots.Count > 0) r.Add(snap);
             }
@@ -490,11 +558,11 @@ static class Backups {
         return r;
     }
     // A snapshot in Switch format (user*.dat, restore points, and shared.dat for Switch saves).
-    public static Dictionary<string, byte[]> Load(string id) {
+    public static Dictionary<string, byte[]> Load(Game g, string id) {
         var parts = (id ?? "").Split('/');
         if (parts.Length != 2 || parts[0].Length < 20 || parts[0].IndexOfAny(new[] { '\\', ':', '*', '?', '"', '<', '>', '|' }) >= 0 || parts[0].Contains("..")
             || !Subs.Any(x => x[0] == parts[1])) throw new Exception("Unknown backup.");
-        var path = Path.Combine(Sync.BackupRoot, parts[0], parts[1]);
+        var path = Path.Combine(Sync.BackupRootOf(g), parts[0], parts[1]);
         if (!Directory.Exists(path)) throw new Exception("That backup no longer exists.");
         var files = Archive.ReadDir(path); var d = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var kv in files) {
@@ -505,16 +573,21 @@ static class Backups {
         if (!d.Keys.Any(k => Sync.UserFile.IsMatch(k))) throw new Exception("That backup has no save slots.");
         return d;
     }
-    public static string RestoreToPc(string id, Action<string> log, string pcDir = null) {
-        var src = Load(id);
-        var m = Sync.Push(src, pcDir ?? Sync.FindPcSaveDir(), false, log, "PC save before restoring a backup", false);
+    public static string RestoreToPc(Game g, string id, Action<string> log, string pcDir = null, int srcSlot = 0, int dstSlot = 0) {
+        var src = Sync.Remap(Load(g, id), srcSlot, dstSlot);
+        var m = Sync.Push(g, src, pcDir ?? Sync.FindPcSaveDir(g), false, log, "PC save before restoring a backup", false);
         log("Restored backup " + id + " to the PC. " + m);
         return "Backup restored on the PC.\n" + m;
     }
     public static string WhenOf(string id) {
         DateTime t; return id != null && id.Length >= 19 && DateTime.TryParseExact(id.Substring(0, 19), "yyyy-MM-dd_HH-mm-ss", Convert2.Inv, System.Globalization.DateTimeStyles.None, out t) ? t.ToString("yyyy-MM-dd HH:mm") : id;
     }
-    public static string[] Folders() { return Directory.Exists(Sync.BackupRoot) ? Directory.GetDirectories(Sync.BackupRoot) : new string[0]; }
+    // One game's backup folders: only those named by CherrySync ("yyyy-MM-dd_HH-mm-ss <what>"), so another game's subfolder is never counted.
+    public static string[] Folders(Game g) {
+        var root = Sync.BackupRootOf(g); if (!Directory.Exists(root)) return new string[0];
+        return Directory.GetDirectories(root).Where(d => WhenOf(Path.GetFileName(d)) != Path.GetFileName(d)).ToArray();
+    }
+    public static string[] Folders() { return Game.All.SelectMany(g => Folders(g)).ToArray(); }
     public static int ClearToRecycleBin() {
         int n = 0;
         foreach (var d in Folders()) {
@@ -565,17 +638,28 @@ class Server {
         if (len > 64 * 1024 * 1024) return;
         var payload = ReadN(s, (int)len); string who = ((IPEndPoint)c.Client.RemoteEndPoint).Address.ToString();
         try {
-            if (cmd == 1) { state("Switch " + who + " connected"); Reply(s, 0, Encoding.UTF8.GetBytes(Sync.Hello())); return; }
+            // Commands 11-16 are 1-6 with a header in front of the payload: a game ID byte, and for the four that move a
+            // save (12, 13, 15, 16) two more bytes: the slot to copy from and the slot to copy it into.
+            var g = Game.Silksong; int src = 0, dst = 0;
+            if (cmd >= 11 && cmd <= 16) {
+                int head = cmd == 11 || cmd == 14 ? 1 : 3;
+                if (payload.Length < head || (g = Game.ById(payload[0])) == null) { Reply(s, 1, Encoding.UTF8.GetBytes("This CherrySync on the PC does not know that game. Update it.")); return; }
+                if (head == 3) { src = payload[1]; dst = payload[2]; if (src < 1 || src > 4 || dst < 1 || dst > 4) { Reply(s, 1, Encoding.UTF8.GetBytes("Bad slot number.")); return; } }
+                payload = payload.Skip(head).ToArray(); cmd -= 10;
+            } else if (cmd == 2 || cmd == 3 || cmd == 5 || cmd == 6) {  // the first Switch app: these replaced every slot at once
+                Reply(s, 1, Encoding.UTF8.GetBytes("CherrySync on the Switch is an older version that replaces whole saves. Update it to match the PC.")); return;
+            }
+            if (cmd == 1) { state("Switch " + who + " connected"); Reply(s, 0, Encoding.UTF8.GetBytes(Sync.Hello(g))); return; }
             if (cmd == 4) {  // list PC backups: id \t when \t kind \t label \t slot|pct|hours|version|area|hash|masks|rosaries|shards;...
                 var sb = new StringBuilder();
-                foreach (var b in Backups.List())
+                foreach (var b in Backups.List(g))
                     sb.Append(b.Id + "\t" + b.When + "\t" + b.Kind + "\t" + b.Label + "\t" + string.Join(";", b.Slots.Select(t =>
                         string.Format(Convert2.Inv, "{0}|{1:0}|{2:0.00000}|{3}|{4}|{5:x16}|{6}|{7}|{8}", t.Item1, t.Item2.Pct, t.Item2.Hours, t.Item2.Version, Sync.Clean(t.Item2.Area), t.Item2.Hash, t.Item2.Masks, t.Item2.Rosaries, t.Item2.Shards))) + "\n");
                 Reply(s, 0, Encoding.UTF8.GetBytes(sb.ToString())); return;
             }
             if (cmd == 6) {  // restore a PC backup onto the PC
                 string id = Encoding.UTF8.GetString(payload);
-                state("Restoring a backup on the PC..."); var m = Backups.RestoreToPc(id, log);
+                state("Restoring a backup on the PC..."); var m = Backups.RestoreToPc(g, id, log, null, src, dst);
                 notify(m, false); Reply(s, 0, Encoding.UTF8.GetBytes(m)); state("Last: backup restored on the PC at " + DateTime.Now.ToString("HH:mm")); return;
             }
             string snapId = null;
@@ -585,14 +669,14 @@ class Server {
             }
             var sw = Archive.Read(payload);
             if (cmd == 2) {
-                state("Receiving the Switch save..."); log("Switch " + who + " sent its save (" + sw.Count + " files)");
-                var m = Sync.Push(sw, Sync.FindPcSaveDir(), true, log);
+                state("Receiving the Switch save..."); log("Switch " + who + " sent its " + g.Name + " save (" + sw.Count + " files)");
+                var m = Sync.Push(g, Sync.Remap(sw, src, dst), Sync.FindPcSaveDir(g), true, log);
                 log("Switch \u2192 PC done. " + m); notify("Switch save applied on the PC.\n" + m, false); Reply(s, 0, Encoding.UTF8.GetBytes(m));
                 state("Last sync: Switch \u2192 PC at " + DateTime.Now.ToString("HH:mm"));
             } else if (cmd == 3 || cmd == 5) {
-                state("Sending the PC save..."); log("Switch " + who + (cmd == 3 ? " asked for the PC save" : " asked for backup " + snapId));
-                var o = cmd == 3 ? Sync.Pull(sw, Sync.FindPcSaveDir(), true, log)
-                                 : Sync.PullFrom(sw, Backups.Load(snapId), Sync.FindPcSaveDir(), true, log, "Restored the PC backup from " + Backups.WhenOf(snapId) + ".\n");
+                state("Sending the PC save..."); log("Switch " + who + (cmd == 3 ? " asked for the PC's " + g.Name + " save" : " asked for " + g.Name + " backup " + snapId));
+                var o = cmd == 3 ? Sync.Pull(g, sw, Sync.FindPcSaveDir(g), true, log, src, dst)
+                                 : Sync.PullFrom(g, sw, Sync.Remap(Backups.Load(g, snapId), src, dst), Sync.FindPcSaveDir(g), true, log, "Restored the PC backup from " + Backups.WhenOf(snapId) + ".\n");
                 var m = Encoding.UTF8.GetString(o["__message__"]);
                 log("PC \u2192 Switch done. " + m); notify("PC save sent to the Switch.\n" + m, false); Reply(s, 0, Archive.Write(o));
                 state("Last sync: PC \u2192 Switch at " + DateTime.Now.ToString("HH:mm"));
@@ -606,24 +690,27 @@ class Server {
 
 // ================================================================ window
 static class Theme {
-    public static readonly Color Bone = Color.FromArgb(237, 227, 209), Dim = Color.FromArgb(170, 160, 146), Crimson = Color.FromArgb(196, 40, 58),
-        Panel = Color.FromArgb(205, 18, 7, 10), Deep = Color.FromArgb(14, 7, 9), Button = Color.FromArgb(44, 16, 22);
-    // Cinzel and EB Garamond (SIL Open Font License) are embedded so the window looks the same on every PC.
+    // Team Cherry's cherry red and cream: a red page (Page; text on it is Cream), cream cards (Card) with dark ink on them.
+    // The Switch app has the same colours in gfx.h, and art/make_art.cs draws the pictures to match.
+    public static readonly Color Cherry = Color.FromArgb(222, 6, 40), Page = Color.FromArgb(212, 4, 38), Cream = Color.FromArgb(255, 246, 226),
+        Card = Color.FromArgb(255, 250, 238), Ink = Color.FromArgb(62, 14, 22), InkDim = Color.FromArgb(130, 98, 100), ButtonInk = Color.FromArgb(170, 0, 28),
+        Good = Color.FromArgb(14, 128, 66), Warn = Color.FromArgb(200, 0, 32), Chip = Color.FromArgb(128, 100, 94);
+    // Noto Sans SemiBold (SIL Open Font License) is embedded so the headings look the same on every PC.
     static readonly PrivateFontCollection embedded = LoadEmbedded();
     static PrivateFontCollection LoadEmbedded() {
         var c = new PrivateFontCollection();
-        foreach (var n in new[] { "Cinzel.ttf", "EBGaramond.ttf" }) {
+        foreach (var n in new[] { "NotoSans-SemiBold.ttf" }) {
             var st = typeof(Theme).Assembly.GetManifestResourceStream(n); if (st == null) continue;
             var b = new byte[st.Length]; st.Read(b, 0, b.Length);
             var mem = Marshal.AllocCoTaskMem(b.Length); Marshal.Copy(b, 0, mem, b.Length); c.AddMemoryFont(mem, b.Length);   // kept for the app's lifetime
         }
         return c;
     }
-    public static Font F(string fam, float pt, FontStyle st = FontStyle.Regular, string fb = "Georgia") {
+    public static Font F(string fam, float pt, FontStyle st = FontStyle.Regular, string fb = "Segoe UI") {
         var f = embedded.Families.FirstOrDefault(x => x.Name == fam);
         return f != null ? new Font(f, pt, st) : new Font(FontFamily.Families.Any(x => x.Name == fam) ? fam : fb, pt, st);
     }
-    public static readonly Font Title = F("Cinzel", 26), Head = F("Cinzel", 11.5f), Big = F("EB Garamond", 25),
+    public static readonly Font Head = F("Noto Sans SemiBold", 11.5f), Big = F("Noto Sans SemiBold", 21),
         Body = F("Segoe UI", 10.5f), Small = F("Segoe UI", 9), Bold = F("Segoe UI Semibold", 10.5f, FontStyle.Regular, "Segoe UI");
     public static GraphicsPath Round(RectangleF r, float rad) {
         var p = new GraphicsPath(); float d = rad * 2;
@@ -635,7 +722,7 @@ static class Theme {
     public static float DrawStats(Graphics g, Convert2.Info inf, float x, float y) {
         foreach (var st in new[] { Tuple.Create(icoMask, inf.Masks), Tuple.Create(icoRosary, inf.Rosaries), Tuple.Create(icoShard, inf.Shards) }) {
             if (st.Item1 != null) g.DrawImage(st.Item1, x, y + 1, 17, 17);
-            string v = st.Item2.ToString("N0", Convert2.Inv); g.DrawString(v, Small, new SolidBrush(Bone), x + 20, y);
+            string v = st.Item2.ToString("N0", Convert2.Inv); g.DrawString(v, Small, new SolidBrush(Ink), x + 20, y);
             x += 20 + g.MeasureString(v, Small).Width + 16;
         }
         return x - 16;
@@ -646,9 +733,9 @@ static class Theme {
 // A flat themed button that never draws the thicker "focused/default" border.
 class FlatBtn : Button {
     public FlatBtn(string text, int w, int h) {
-        Text = text; Width = w; Height = h; FlatStyle = FlatStyle.Flat; BackColor = Theme.Button; ForeColor = Theme.Bone; Font = Theme.Bold; Cursor = Cursors.Hand;
-        FlatAppearance.BorderColor = Theme.Crimson; FlatAppearance.BorderSize = 1; FlatAppearance.MouseOverBackColor = Color.FromArgb(78, 20, 30);
-        FlatAppearance.MouseDownBackColor = Color.FromArgb(100, 26, 38);
+        Text = text; Width = w; Height = h; FlatStyle = FlatStyle.Flat; BackColor = Theme.Cream; ForeColor = Theme.ButtonInk; Font = Theme.Bold; Cursor = Cursors.Hand;
+        FlatAppearance.BorderColor = Theme.Cream; FlatAppearance.BorderSize = 1; FlatAppearance.MouseOverBackColor = Color.White;
+        FlatAppearance.MouseDownBackColor = Color.FromArgb(255, 226, 220);
     }
     protected override bool ShowFocusCues { get { return false; } }
     public override void NotifyDefault(bool value) { base.NotifyDefault(false); }
@@ -656,89 +743,104 @@ class FlatBtn : Button {
 
 class MainForm : Form {
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
-    readonly Image bg = Theme.Res("bg.png"), logo = Theme.Res("logo.png");
+    readonly Image bg = Theme.Res("bg.png"), wordmark = Theme.Res("wordmark.png");
     public string Status = "Waiting for the Switch";
     public readonly List<string> Activity = new List<string>();
+    public Action Quit = () => { };       // set by Program: leaves the tray and ends the app
     List<SlotInfo> slots = new List<SlotInfo>();
+    Game shown, picked;                    // the game whose four slots are listed; picked = chosen with the button
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 3000 };
-    readonly CheckBox startup;
+    readonly CheckBox startup; readonly Button otherGame;
     public bool AllowClose;
+    const int SaveTop = 268, RowH = 56, SaveH = 54 + 4 * RowH + 8, ActTop = SaveTop + SaveH + 16, ActH = 172, RowTop = ActTop + ActH + 18;
 
     public MainForm() {
-        Text = "SilkSync"; ClientSize = new Size(620, 700); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen; DoubleBuffered = true; BackColor = Theme.Deep; Font = Theme.Body;
+        Text = "CherrySync"; ClientSize = new Size(620, RowTop + 36 + 22); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen; DoubleBuffered = true; BackColor = Theme.Page; Font = Theme.Body;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         // bottom row: three equal buttons from the left edge of the cards, the checkbox ending at their right edge
-        int x = 28; const int rowTop = 642, rowH = 36;
-        foreach (var b in new[] { Tuple.Create("Backups", (Action)ShowBackups), Tuple.Create("Open log", (Action)OpenLog), Tuple.Create("Hide to tray", (Action)Hide) }) {
-            var btn = new FlatBtn(b.Item1, 124, rowH) { Left = x, Top = rowTop, TabStop = false };
+        int x = 28; const int rowH = 36;
+        foreach (var b in new[] { Tuple.Create("Backups", (Action)ShowBackups), Tuple.Create("Hide to tray", (Action)Hide), Tuple.Create("Quit", (Action)(() => Quit())) }) {
+            var btn = new FlatBtn(b.Item1, 124, rowH) { Left = x, Top = RowTop, TabStop = false };
             var act = b.Item2; btn.Click += (o, e) => act(); Controls.Add(btn); x += 124 + 10;
         }
-        startup = new CheckBox { Text = "Start with Windows", AutoSize = true, ForeColor = Theme.Bone, BackColor = Color.Transparent, Font = Theme.Body, Checked = Startup.Enabled, TabStop = false };
-        var ps = startup.PreferredSize; startup.Left = 592 - ps.Width; startup.Top = rowTop + (rowH - ps.Height) / 2;
+        startup = new CheckBox { Text = "Start with Windows", AutoSize = true, ForeColor = Theme.Cream, BackColor = Color.Transparent, Font = Theme.Body, Checked = Startup.Enabled, TabStop = false };
+        var ps = startup.PreferredSize; startup.Left = 592 - ps.Width; startup.Top = RowTop + (rowH - ps.Height) / 2;
         startup.CheckedChanged += (o, e) => { try { Startup.Enabled = startup.Checked; } catch (Exception ex) { MessageBox.Show(ex.Message); } };
         Controls.Add(startup);
+        // in the PC SAVE card's title row: switches the list to the other game (only shown when both have a save here)
+        otherGame = new FlatBtn("", 150, 28) { Left = 592 - 20 - 150, Top = SaveTop + 9, TabStop = false, Visible = false, Font = Theme.Small };
+        otherGame.Click += (o, e) => { picked = Game.All.FirstOrDefault(g => g != shown && slots.Any(s => s.Game == g)) ?? shown; RefreshSlots(); };
+        Controls.Add(otherGame);
         timer.Tick += (o, e) => RefreshSlots(); timer.Start(); RefreshSlots();
     }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); int on = 1; try { DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { } }
     protected override void OnFormClosing(FormClosingEventArgs e) { if (!AllowClose && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } base.OnFormClosing(e); }
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) RefreshSlots(); }
-    bool gameRunning, steamRunning = true;
+    Game gameRunning; bool steamRunning = true;
     void RefreshSlots() {
         if (!Visible) return;
-        try { slots = Sync.PcSlots(Sync.FindPcSaveDir()); } catch { }
-        gameRunning = Sync.GameRunning(); steamRunning = Sync.SteamRunning(); Invalidate();
+        try { slots = Game.All.SelectMany(g => Sync.PcSlots(g)).ToList(); } catch { }
+        // the game listed: the one picked with the button, else the one saved most recently
+        var withSaves = slots.OrderByDescending(s => s.Saved).Select(s => s.Game).Distinct().ToList();
+        shown = picked != null && withSaves.Contains(picked) ? picked : withSaves.FirstOrDefault() ?? Game.Silksong;
+        var other = withSaves.FirstOrDefault(g => g != shown);
+        otherGame.Visible = other != null; if (other != null) otherGame.Text = "Show " + other.Name;
+        gameRunning = Game.All.FirstOrDefault(Sync.GameRunning); steamRunning = Sync.SteamRunning(); Invalidate();
     }
     public void SetStatus(string s) { if (s != null) Status = s; RefreshSlots(); }
     public void AddActivity(string line) { Activity.Insert(0, DateTime.Now.ToString("HH:mm  ") + line); if (Activity.Count > 40) Activity.RemoveAt(40); Invalidate(); }
     void ShowBackups() { using (var f = new BackupsForm(Icon)) f.ShowDialog(this); RefreshSlots(); }
-    static void OpenLog() { if (File.Exists(Program.LogPath)) Process.Start("notepad.exe", Program.LogPath); }
 
     void Card(Graphics g, RectangleF r, string title) {
-        using (var p = Theme.Round(r, 14)) { g.FillPath(new SolidBrush(Theme.Panel), p); g.DrawPath(new Pen(Color.FromArgb(60, Theme.Bone)), p); }
-        g.DrawString(title, Theme.Head, new SolidBrush(Theme.Bone), r.X + 20, r.Y + 14);
-        g.FillRectangle(new SolidBrush(Color.FromArgb(150, Theme.Crimson)), r.X + 20, r.Y + 44, r.Width - 40, 1);
+        using (var p = Theme.Round(r, 14)) { g.FillPath(new SolidBrush(Theme.Card), p); }
+        g.DrawString(title, Theme.Head, new SolidBrush(Theme.Ink), r.X + 20, r.Y + 14);
+        g.FillRectangle(new SolidBrush(Color.FromArgb(150, Theme.Cherry)), r.X + 20, r.Y + 44, r.Width - 40, 1);
     }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        if (bg != null) g.DrawImage(bg, 0, 0, ClientSize.Width, ClientSize.Height); else g.Clear(Theme.Deep);
-        if (logo != null) g.DrawImage(logo, 24, 20, 78, 78);
-        var bone = new SolidBrush(Theme.Bone); var dim = new SolidBrush(Theme.Dim);
-        g.DrawString("SILKSYNC", Theme.Title, bone, 108, 26);
-        g.DrawString("Hollow Knight: Silksong  \u00B7  Switch \u2194 PC save sync", Theme.Body, dim, 112, 70);
-        g.FillRectangle(new SolidBrush(Color.FromArgb(160, Theme.Crimson)), 28, 116, 564, 1); g.FillEllipse(new SolidBrush(Theme.Crimson), 306, 112.5f, 8, 8);
+        if (bg != null) g.DrawImage(bg, 0, 0, ClientSize.Width, ClientSize.Height); else g.Clear(Theme.Page);
+        // header, on the red page: the wordmark with the line about the games under its lettering
+        if (wordmark != null) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(wordmark, 22, 14, 364, 70); }
+        var bone = new SolidBrush(Theme.Ink); var dim = new SolidBrush(Theme.InkDim);
+        g.DrawString("Hollow Knight & Silksong  \u00B7  Switch \u2194 PC save sync", Theme.Body, new SolidBrush(Color.FromArgb(225, Theme.Cream)), 94, 86);
+        g.FillRectangle(new SolidBrush(Color.FromArgb(120, Theme.Cream)), 28, 116, 564, 1); g.FillEllipse(new SolidBrush(Theme.Cream), 306, 112.5f, 8, 8);
 
         // status
         Card(g, new RectangleF(28, 136, 564, 116), "STATUS");
         bool busy = Status.EndsWith("..."), failed = Status.StartsWith("Last sync failed");
-        g.FillEllipse(new SolidBrush(failed ? Theme.Crimson : busy ? Color.FromArgb(240, 190, 90) : Color.FromArgb(120, 200, 140)), 48, 193, 10, 10);
+        g.FillEllipse(new SolidBrush(failed ? Theme.Cherry : busy ? Color.FromArgb(226, 150, 20) : Theme.Good), 48, 193, 10, 10);
         g.DrawString(Status, Theme.Bold, bone, new RectangleF(66, 186, 510, 22));
-        g.DrawString("This PC: " + Program.LanIps() + "   \u00B7   port " + Server.Port, Theme.Small, dim, 66, 210);
-        string warn = gameRunning ? "Silksong is running \u2014 close it before syncing." : !steamRunning ? "Steam is not running \u2014 achievements won't sync." : "";
-        if (warn != "") g.DrawString(warn, Theme.Small, new SolidBrush(Color.FromArgb(255, 170, 170)), 66, 228);
+        g.DrawString("This PC: " + Program.LanIps() + "   ·   port " + Server.Port, Theme.Small, dim, 66, 210);
+        string warn = gameRunning != null ? gameRunning.Name + " is running — close it before syncing." : !steamRunning ? "Steam is not running — achievements won't sync." : "";
+        if (warn != "") g.DrawString(warn, Theme.Small, new SolidBrush(Theme.Warn), 66, 228);
 
-        // PC save
-        Card(g, new RectangleF(28, 268, 564, 168), "PC SAVE");
-        float y = 322;
-        if (slots.Count == 0) g.DrawString("No Silksong save on this PC yet.", Theme.Body, dim, 48, y);
-        foreach (var s in slots.Take(2)) {
-            g.DrawString("SLOT " + s.Slot, Theme.Small, dim, 48, y);
-            g.DrawString(string.Format(Convert2.Inv, "{0:0}%", s.Info.Pct), Theme.Big, bone, 44, y + 16);
-            g.DrawString(Convert2.Hm(s.Info.Hours) + " played" + (s.Info.Area != "" ? "   \u00B7   " + s.Info.Area : ""), Theme.Bold, bone, 150, y + 18);
-            float ex = Theme.DrawStats(g, s.Info, 150, y + 40);
-            string meta = "   \u00B7   saved " + s.Saved.ToString("yyyy-MM-dd HH:mm") + "   \u00B7   v" + s.Info.Version;
-            if (ex + g.MeasureString(meta, Theme.Small).Width > 576) meta = "   \u00B7   saved " + s.Saved.ToString("yyyy-MM-dd HH:mm");
-            g.DrawString(meta, Theme.Small, dim, ex, y + 40);
-            y += 54;
+        // PC save: all four slots of the game shown, empty ones included
+        var mine = slots.Where(s => s.Game == shown).ToList();
+        Card(g, new RectangleF(28, SaveTop, 564, SaveH), "PC SAVE" + (slots.Count > 0 ? "  ·  " + shown.Name.ToUpperInvariant() : ""));
+        float y = SaveTop + 54;
+        if (slots.Count == 0) g.DrawString("No Hollow Knight or Silksong save on this PC yet.", Theme.Body, dim, 48, y + 6);
+        else for (int n = 1; n <= 4; n++, y += RowH) {
+            var s = mine.FirstOrDefault(v => v.Slot == n);
+            if (n > 1) g.FillRectangle(new SolidBrush(Color.FromArgb(22, Theme.Ink)), 48, y - 1, 524, 1);
+            g.FillEllipse(new SolidBrush(Color.FromArgb(s != null ? 46 : 20, Theme.Ink)), 48, y + 14, 26, 26);
+            var num = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString(n.ToString(), Theme.Bold, s != null ? bone : dim, new RectangleF(48, y + 14, 26, 27), num);
+            if (s == null) { g.DrawString("Empty", Theme.Body, new SolidBrush(Color.FromArgb(90, Theme.Ink)), 84, y + 17); continue; }
+            g.DrawString(string.Format(Convert2.Inv, "{0:0}%", s.Info.Pct), Theme.Big, bone, 80, y + 5);
+            g.DrawString(Convert2.Hm(s.Info.Hours) + " played" + (s.Info.Area != "" ? "   ·   " + s.Info.Area : ""), Theme.Bold, bone, 172, y + 7);
+            float ex = Theme.DrawStats(g, s.Info, 172, y + 30);
+            string meta = "   ·   saved " + s.Saved.ToString("yyyy-MM-dd HH:mm") + "   ·   v" + s.Info.Version;
+            if (ex + g.MeasureString(meta, Theme.Small).Width > 576) meta = "   ·   saved " + s.Saved.ToString("yyyy-MM-dd HH:mm");
+            g.DrawString(meta, Theme.Small, dim, ex, y + 30);
         }
-        if (slots.Count > 2) g.DrawString("+" + (slots.Count - 2) + " more slot(s)", Theme.Small, dim, 48, y);
 
         // activity
-        Card(g, new RectangleF(28, 452, 564, 172), "ACTIVITY");
-        y = 506;
-        if (Activity.Count == 0) g.DrawString("Open SilkSync on the Switch to sync.", Theme.Body, dim, 48, y);
+        Card(g, new RectangleF(28, ActTop, 564, ActH), "ACTIVITY");
+        y = ActTop + 54;
+        if (Activity.Count == 0) g.DrawString("Open CherrySync on the Switch to sync.", Theme.Body, dim, 48, y);
         foreach (var a in Activity.Take(5)) {
-            g.DrawString(a, Theme.Small, a.Contains("FAILED") ? new SolidBrush(Color.FromArgb(255, 170, 170)) : dim, new RectangleF(48, y, 524, 20), new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
+            g.DrawString(a, Theme.Small, a.Contains("FAILED") ? new SolidBrush(Theme.Warn) : dim, new RectangleF(48, y, 524, 20), new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
             y += 22;
         }
     }
@@ -747,22 +849,26 @@ class MainForm : Form {
 class BackupsForm : Form {
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr h, string app, string id);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
-    readonly ListBox list; readonly Button restore, clear; readonly Label empty;
+    // One row per saved slot: a backup with two slots shows as two rows, and each can be put into any slot.
+    class Row { public Snap Snap; public int Slot; public Convert2.Info Info; }
+    readonly ListBox list; readonly Button restore, clear; readonly Label empty; readonly ComboBox into;
     public BackupsForm(Icon icon) {
-        Text = "SilkSync backups"; ClientSize = new Size(720, 560); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = MinimizeBox = false;
-        StartPosition = FormStartPosition.CenterParent; BackColor = Theme.Deep; ForeColor = Theme.Bone; Font = Theme.Body; Icon = icon; ShowInTaskbar = false;
-        Controls.Add(new Label { Text = "Pick a backup to put it back on this PC. The current save is backed up first.\nTo put one on the Switch, press L (Backups) in SilkSync on the Switch.",
-            Left = 20, Top = 12, Width = 680, Height = 44, ForeColor = Theme.Dim, BackColor = Color.Transparent });
-        list = new ListBox { Left = 20, Top = 62, Width = 680, Height = 420, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 64, BackColor = Color.FromArgb(24, 10, 14),
-            ForeColor = Theme.Bone, BorderStyle = BorderStyle.None, IntegralHeight = false };
-        list.DrawItem += DrawSnap; list.SelectedIndexChanged += (o, e) => restore.Enabled = list.SelectedItem != null;
+        Text = "CherrySync backups"; ClientSize = new Size(720, 560); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent; BackColor = Theme.Page; ForeColor = Theme.Ink; Font = Theme.Body; Icon = icon; ShowInTaskbar = false;
+        Controls.Add(new Label { Text = "Pick a saved copy and the PC slot it goes into. A slot that gets replaced is backed up first.\nTo put one on the Switch, press L (Backups) in CherrySync on the Switch.",
+            Left = 20, Top = 12, Width = 680, Height = 44, ForeColor = Theme.Cream, BackColor = Color.Transparent });
+        list = new ListBox { Left = 20, Top = 62, Width = 680, Height = 420, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 64, BackColor = Theme.Card,
+            ForeColor = Theme.Ink, BorderStyle = BorderStyle.None, IntegralHeight = false };
+        list.DrawItem += DrawSnap; list.SelectedIndexChanged += (o, e) => FillInto();
         list.DoubleClick += (o, e) => Restore();
         Controls.Add(list);
-        empty = new Label { Text = "No backups yet. One is made automatically before every sync.", Left = 40, Top = 90, Width = 640, ForeColor = Theme.Dim, BackColor = list.BackColor, Visible = false };
+        empty = new Label { Text = "No backups yet. One is made automatically before every sync.", Left = 40, Top = 90, Width = 640, ForeColor = Theme.InkDim, BackColor = list.BackColor, Visible = false };
         Controls.Add(empty); empty.BringToFront();
-        restore = Btn("Put on this PC", 20, 160, Restore); restore.Enabled = false;
-        Btn("Open folder", 190, 140, () => { Directory.CreateDirectory(Sync.BackupRoot); Process.Start("explorer.exe", Sync.BackupRoot); });
-        clear = Btn("Delete all backups\u2026", 530, 170, Clear); clear.FlatAppearance.BorderColor = Color.FromArgb(255, 110, 120);
+        restore = Btn("Put on this PC", 20, 150, Restore); restore.Enabled = false;
+        into = new ComboBox { Left = 180, Top = 505, Width = 210, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Theme.Cream, ForeColor = Theme.Ink, Font = Theme.Body, Visible = false, TabStop = false };
+        Controls.Add(into);
+        Btn("Open folder", 400, 120, () => { Directory.CreateDirectory(Sync.BackupRoot); Process.Start("explorer.exe", Sync.BackupRoot); });
+        clear = Btn("Delete all backups\u2026", 530, 170, Clear); clear.ForeColor = Theme.Warn;
         LoadList();
     }
     Button Btn(string text, int x, int w, Action a) {
@@ -771,64 +877,83 @@ class BackupsForm : Form {
     }
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e); int on = 1;
-        try { DwmSetWindowAttribute(Handle, 20, ref on, 4); SetWindowTheme(list.Handle, "DarkMode_Explorer", null); } catch { }
+        try { DwmSetWindowAttribute(Handle, 20, ref on, 4); SetWindowTheme(list.Handle, "Explorer", null); } catch { }
     }
-    List<SlotInfo> now = new List<SlotInfo>();
+    List<SlotInfo> now = new List<SlotInfo>(); bool severalGames;
     void LoadList() {
-        try { now = Sync.PcSlots(Sync.FindPcSaveDir()); } catch { now = new List<SlotInfo>(); }
+        try { now = Game.All.SelectMany(g => Sync.PcSlots(g)).ToList(); } catch { now = new List<SlotInfo>(); }
         list.Items.Clear();
-        try { foreach (var b in Backups.List()) list.Items.Add(b); } catch (Exception ex) { MessageBox.Show(this, "Could not read the backups: " + ex.Message, "SilkSync"); }
-        empty.Visible = list.Items.Count == 0; clear.Enabled = Backups.Folders().Length > 0; restore.Enabled = list.SelectedItem != null;
+        try { foreach (var b in Backups.ListAll()) foreach (var t in b.Slots) list.Items.Add(new Row { Snap = b, Slot = t.Item1, Info = t.Item2 }); }
+        catch (Exception ex) { MessageBox.Show(this, "Could not read the backups: " + ex.Message, "CherrySync"); }
+        severalGames = list.Items.Cast<Row>().Select(x => x.Snap.Game).Distinct().Count() > 1;
+        empty.Visible = list.Items.Count == 0; clear.Enabled = Backups.Folders().Length > 0; FillInto();
     }
+    // The slots this copy can go into: "Into slot 3 (empty)" / "Replace slot 1 (18%, 8h 20m 29s)". The first empty slot is preselected.
+    void FillInto() {
+        var row = list.SelectedItem as Row; into.Items.Clear(); restore.Enabled = into.Visible = row != null; if (row == null) return;
+        int pick = -1;
+        for (int s = 1; s <= 4; s++) {
+            var cur = now.FirstOrDefault(x => x.Game == row.Snap.Game && x.Slot == s);
+            into.Items.Add(cur == null ? "Into slot " + s + " (empty)" : string.Format(Convert2.Inv, "Replace slot {0} ({1:0}%, {2})", s, cur.Info.Pct, Convert2.Hm(cur.Info.Hours)));
+            if (cur == null && pick < 0) pick = s - 1;
+        }
+        into.SelectedIndex = pick >= 0 ? pick : row.Slot - 1;
+    }
+    public void SelectFirst() { if (list.Items.Count > 0) list.SelectedIndex = 0; }
     void DrawSnap(object o, DrawItemEventArgs e) {
         if (e.Index < 0) return;
-        var b = (Snap)list.Items[e.Index]; var g = e.Graphics; var r = e.Bounds;
+        var row = (Row)list.Items[e.Index]; var b = row.Snap; var g = e.Graphics; var r = e.Bounds;
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         bool sel = (e.State & DrawItemState.Selected) != 0;
-        g.FillRectangle(new SolidBrush(sel ? Color.FromArgb(70, 18, 28) : list.BackColor), r);
-        if (sel) g.FillRectangle(new SolidBrush(Theme.Crimson), r.X, r.Y + 6, 4, r.Height - 12);
-        g.FillRectangle(new SolidBrush(Color.FromArgb(40, Theme.Bone)), r.X + 12, r.Bottom - 1, r.Width - 24, 1);
+        g.FillRectangle(new SolidBrush(sel ? Color.White : list.BackColor), r);
+        if (sel) g.FillRectangle(new SolidBrush(Theme.Cherry), r.X, r.Y + 6, 4, r.Height - 12);
+        g.FillRectangle(new SolidBrush(Color.FromArgb(40, Theme.Ink)), r.X + 12, r.Bottom - 1, r.Width - 24, 1);
         // left: where it came from, when + where in the game, and what the save holds
         string chip = b.Kind == "pc" ? "PC SAVE" : "SWITCH SAVE";
         var cs = g.MeasureString(chip, Theme.Small);
-        using (var p = Theme.Round(new RectangleF(r.X + 16, r.Y + 21, cs.Width + 12, 22), 11)) g.FillPath(new SolidBrush(b.Kind == "pc" ? Theme.Crimson : Color.FromArgb(90, 80, 70)), p);
-        g.DrawString(chip, Theme.Small, new SolidBrush(Theme.Bone), r.X + 22, r.Y + 23);
-        g.DrawString(b.When + (b.Area != "" ? "   \u00B7   " + b.Area : ""), Theme.Bold, new SolidBrush(Theme.Bone), r.X + 132, r.Y + 9);
-        Theme.DrawStats(g, b.Slots[0].Item2, r.X + 132, r.Y + 35);
-        // right: progress, and how it compares with the PC save now
+        using (var p = Theme.Round(new RectangleF(r.X + 16, r.Y + 21, cs.Width + 12, 22), 11)) g.FillPath(new SolidBrush(b.Kind == "pc" ? Theme.Cherry : Theme.Chip), p);
+        g.DrawString(chip, Theme.Small, new SolidBrush(Theme.Cream), r.X + 22, r.Y + 23);
+        // right: progress, and where this save is now
         var right = new StringFormat { Alignment = StringAlignment.Far };
-        g.DrawString(b.Summary, Theme.Body, new SolidBrush(Theme.Bone), new RectangleF(r.X, r.Y + 8, r.Width - 16, 24), right);
-        bool newer; string cmp = Compare(b, out newer);
-        g.DrawString(cmp, Theme.Small, new SolidBrush(newer ? Color.FromArgb(150, 225, 160) : Theme.Dim), new RectangleF(r.X, r.Y + 35, r.Width - 16, 22), right);
+        string sum = string.Format(Convert2.Inv, "Slot {0}:  {1:0}%  \u00B7  {2}", row.Slot, row.Info.Pct, Convert2.Hm(row.Info.Hours));
+        g.DrawString(sum, Theme.Body, new SolidBrush(Theme.Ink), new RectangleF(r.X, r.Y + 8, r.Width - 16, 24), right);
+        bool newer; string cmp = Compare(row, out newer);
+        if (severalGames) cmp = b.Game.Name + "   \u00B7   " + cmp;
+        g.DrawString(cmp, Theme.Small, new SolidBrush(newer ? Theme.Good : Theme.InkDim), new RectangleF(r.X, r.Y + 35, r.Width - 16, 22), right);
+        // left: when and where in the game (cut short before it reaches the right-hand text), and what the save holds
+        float headW = r.Width - 16 - g.MeasureString(sum, Theme.Body).Width - 132 - 10;
+        g.DrawString(b.When + (row.Info.Area != "" ? "   \u00B7   " + row.Info.Area : ""), Theme.Bold, new SolidBrush(Theme.Ink), new RectangleF(r.X + 132, r.Y + 9, headW, 22),
+            new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
+        Theme.DrawStats(g, row.Info, r.X + 132, r.Y + 35);
     }
-    string Compare(Snap b, out bool newer) {
-        newer = false; var t = b.Slots[0]; var cur = now.FirstOrDefault(x => x.Slot == t.Item1);
-        if (cur == null) return "This PC has no slot " + t.Item1 + " now";
-        if (t.Item2.Hash == cur.Info.Hash) return "Same as your PC save now";
-        string delta = Convert2.Delta(t.Item2.Hours - cur.Info.Hours, out newer);
-        return delta == "same play time" ? "Different from your PC save now (same play time)" : delta + " than your PC save now";
+    // Where this saved copy is now: the PC slot that holds the same save, if any (the green ones exist only as a backup).
+    string Compare(Row row, out bool newer) {
+        var same = now.FirstOrDefault(x => x.Game == row.Snap.Game && x.Info.Hash == row.Info.Hash);
+        newer = same == null; return same != null ? "Now in PC slot " + same.Slot : "Not on this PC now";
     }
     void Restore() {
-        var b = list.SelectedItem as Snap; if (b == null) return;
-        if (Sync.GameRunning()) { MessageBox.Show(this, "Close Silksong first, then try again.", "SilkSync", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-        var now = Sync.PcSlots(Sync.FindPcSaveDir());
+        var row = list.SelectedItem as Row; if (row == null || into.SelectedIndex < 0) return;
+        var b = row.Snap; int dst = into.SelectedIndex + 1;
+        if (Sync.GameRunning(b.Game)) { MessageBox.Show(this, "Close " + b.Game.Name + " first, then try again.", "CherrySync", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+        var cur = Sync.PcSlots(b.Game).FirstOrDefault(x => x.Slot == dst);
         var lines = new StringBuilder();
-        foreach (var t in b.Slots) {
-            var cur = now.FirstOrDefault(x => x.Slot == t.Item1);
-            lines.AppendFormat(Convert2.Inv, "Slot {0}:\n   now:      {1}\n   backup:  {2:0}%, {3}, {4}\n", t.Item1,
-                cur == null ? "empty" : string.Format(Convert2.Inv, "{0:0}%, {1}, {2}", cur.Info.Pct, Convert2.Hm(cur.Info.Hours), cur.Info.Area), t.Item2.Pct, Convert2.Hm(t.Item2.Hours), t.Item2.Area);
-            if (cur != null && cur.Info.Hash == t.Item2.Hash) lines.Append("   (this backup is identical to the current save)\n");
-            else if (cur != null && Convert2.Secs(cur.Info.Hours) > Convert2.Secs(t.Item2.Hours)) lines.Append("   (the current save has MORE play time)\n");
+        lines.AppendFormat(Convert2.Inv, "Saved copy (its slot {0}):   {1:0}%, {2}, {3}\n", row.Slot, row.Info.Pct, Convert2.Hm(row.Info.Hours), row.Info.Area);
+        if (cur == null) lines.AppendFormat("Goes into PC slot {0}, which is empty. Nothing is replaced.\n", dst);
+        else {
+            lines.AppendFormat(Convert2.Inv, "REPLACES PC slot {0}:   {1:0}%, {2}, {3}\n", dst, cur.Info.Pct, Convert2.Hm(cur.Info.Hours), cur.Info.Area);
+            if (cur.Info.Hash == row.Info.Hash) lines.Append("   (they are identical)\n");
+            else if (Convert2.Secs(cur.Info.Hours) > Convert2.Secs(row.Info.Hours)) lines.Append("   (the save being replaced has MORE play time)\n");
+            lines.Append("The PC save is backed up first, so you can undo this.\n");
         }
-        if (MessageBox.Show(this, "Put this backup on the PC?\n\n" + (b.Kind == "pc" ? "PC save" : "Switch save") + " from " + b.When + " \u2014 " + b.Label.ToLowerInvariant() + ".\n\n" + lines + "\nThe current PC save is backed up first, so you can undo this.",
-                "Restore backup", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-        UseWaitCursor = true; Enabled = false; string id = b.Id;
+        if (MessageBox.Show(this, b.Game.Name + ": " + (b.Kind == "pc" ? "PC save" : "Switch save") + " from " + b.When + " \u2014 " + b.Label.ToLowerInvariant() + ".\n\n" + lines + "\nYour other slots are not touched.",
+                cur == null ? "Copy into an empty slot?" : "Replace slot " + dst + "?", MessageBoxButtons.YesNo, cur == null ? MessageBoxIcon.Question : MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        UseWaitCursor = true; Enabled = false; string id = b.Id; var game = b.Game; int src = row.Slot;
         new Thread(() => {
             string result; bool ok = true;
-            try { result = Backups.RestoreToPc(id, Program.Log); } catch (Exception ex) { result = "Restore failed: " + ex.Message; ok = false; Program.Log("FAILED: " + ex.Message); }
+            try { result = Backups.RestoreToPc(game, id, Program.Log, null, src, dst); } catch (Exception ex) { result = "Restore failed: " + ex.Message; ok = false; Program.Log("FAILED: " + ex.Message); }
             BeginInvoke((Action)(() => {
                 UseWaitCursor = false; Enabled = true; LoadList();
-                MessageBox.Show(this, result, "SilkSync", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Error);
+                MessageBox.Show(this, result, "CherrySync", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Error);
             }));
         }) { IsBackground = true }.Start();
     }
@@ -838,21 +963,25 @@ class BackupsForm : Form {
                 + "They are moved to the Recycle Bin.\n\nThe backups on the Switch's SD card are not touched.", "Delete all backups?",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         try { int d = Backups.ClearToRecycleBin(); Program.Log("Deleted " + d + " backup folder(s) (moved to the Recycle Bin)"); }
-        catch (Exception ex) { MessageBox.Show(this, "Some backups could not be deleted: " + ex.Message, "SilkSync"); }
+        catch (Exception ex) { MessageBox.Show(this, "Some backups could not be deleted: " + ex.Message, "CherrySync"); }
         LoadList();
     }
 }
 
 static class Startup {  // HKCU Run entry, toggled only by the checkbox in the window
-    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "SilkSync";
+    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "CherrySync";
     public static bool Enabled {
         get { using (var k = Registry.CurrentUser.OpenSubKey(Key)) return k != null && k.GetValue(Name) != null; }
         set { using (var k = Registry.CurrentUser.CreateSubKey(Key)) { if (value) k.SetValue(Name, "\"" + Application.ExecutablePath + "\" --minimized"); else k.DeleteValue(Name, false); } }
     }
+    // The entry made when the app was called SilkSync is replaced by one for this exe.
+    public static void Migrate() {
+        try { using (var k = Registry.CurrentUser.OpenSubKey(Key, true)) if (k != null && k.GetValue("SilkSync") != null) { k.DeleteValue("SilkSync", false); k.SetValue(Name, "\"" + Application.ExecutablePath + "\" --minimized"); } } catch { }
+    }
 }
 
 static class Program {
-    public static string LogPath { get { return Path.Combine(Sync.Root, "silksync.log"); } }
+    public static string LogPath { get { return Path.Combine(Sync.Root, "cherrysync.log"); } }
     static readonly object logLock = new object();
     public static volatile Action<string> OnLog;
     public static void Log(string m) {
@@ -878,47 +1007,79 @@ static class Program {
     static int Main(string[] args) {
         AppDomain.CurrentDomain.AssemblyResolve += (o, e) => {
             if (!e.Name.StartsWith("SAM.API")) return null;
-            var p = Path.Combine(Sync.AppDir, "SAM.API.dll");   // ships next to SilkSync.exe
+            var p = Path.Combine(Sync.AppDir, "SAM.API.dll");   // ships next to CherrySync.exe
             return File.Exists(p) ? System.Reflection.Assembly.LoadFrom(p) : null;
         };
         if (args.Length > 0 && args[0] == "--steam") return SteamAch.Run(args);
-        if (args.Length == 3 && args[0] == "--test-push") { Console.WriteLine(Sync.Push(Archive.ReadDir(args[1]), args[2], false, Console.WriteLine)); return 0; }
-        if (args.Length == 1 && args[0] == "--test-backups") { foreach (var b in Backups.List()) Console.WriteLine(b.Id + " | " + b.When + " | " + b.Label + " | " + b.Summary); return 0; }
-        if (args.Length == 3 && args[0] == "--test-restore-pc") { Console.WriteLine(Backups.RestoreToPc(args[1], Console.WriteLine, args[2])); return 0; }
+        var tg = Game.Silksong;   // the --test-* modes take "--game hk" (anywhere) for Hollow Knight
+        int gi = Array.IndexOf(args, "--game");
+        if (gi >= 0) {
+            tg = gi + 1 < args.Length ? Game.ByShort(args[gi + 1]) : null;
+            if (tg == null) { Console.WriteLine("--game needs one of: " + string.Join(", ", Game.All.Select(x => x.Short))); return 1; }
+            args = args.Where((a, i) => i != gi && i != gi + 1).ToArray();
+        }
+        int ts = 0, td = 0;       // "--slots 1:3" copies slot 1 into slot 3 in --test-push / --test-pull
+        int si = Array.IndexOf(args, "--slots");
+        if (si >= 0) {
+            var p = si + 1 < args.Length ? args[si + 1].Split(':') : new string[0];
+            if (p.Length != 2 || !int.TryParse(p[0], out ts) || !int.TryParse(p[1], out td)) { Console.WriteLine("--slots needs from:to, e.g. 1:3"); return 1; }
+            args = args.Where((a, i) => i != si && i != si + 1).ToArray();
+        }
+        if (args.Length == 1 && args[0] == "--test-slots") {
+            foreach (var x in Game.All) { Console.WriteLine(x.Name + ": " + (Sync.FindPcSaveDir(x) ?? "(no save folder)") + (Sync.GameRunning(x) ? "  [running]" : ""));
+                foreach (var s in Sync.PcSlots(x)) Console.WriteLine(string.Format(Convert2.Inv, "  slot {0}: {1:0}%, {2}, v{3}, {4}, masks {5}, currency {6}, third stat {7}, hash {8:x16}", s.Slot, s.Info.Pct, Convert2.Hm(s.Info.Hours), s.Info.Version, s.Info.Area == "" ? "(no area)" : s.Info.Area, s.Info.Masks, s.Info.Rosaries, s.Info.Shards, s.Info.Hash)); }
+            return 0;
+        }
+        if (args.Length == 3 && args[0] == "--test-push") { Console.WriteLine(Sync.Push(tg, Sync.Remap(Archive.ReadDir(args[1]), ts, td), args[2], false, Console.WriteLine)); return 0; }
+        if (args.Length == 1 && args[0] == "--test-backups") { foreach (var b in Backups.List(tg)) Console.WriteLine(b.Id + " | " + b.When + " | " + b.Label + " | " + b.Summary); return 0; }
+        if (args.Length == 3 && args[0] == "--test-restore-pc") { Console.WriteLine(Backups.RestoreToPc(tg, args[1], Console.WriteLine, args[2])); return 0; }
         if (args.Length == 4 && args[0] == "--test-pull-backup") {
-            foreach (var f in Sync.PullFrom(Archive.ReadDir(args[2]), Backups.Load(args[1]), null, false, Console.WriteLine, "Restored the PC backup from " + Backups.WhenOf(args[1]) + ".\n")) {
+            foreach (var f in Sync.PullFrom(tg, Archive.ReadDir(args[2]), Backups.Load(tg, args[1]), null, false, Console.WriteLine, "Restored the PC backup from " + Backups.WhenOf(args[1]) + ".\n")) {
                 var p = Path.Combine(args[3], f.Key.Replace('/', '\\')); Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllBytes(p, f.Value);
             }
             return 0;
         }
         if (args.Length == 4 && args[0] == "--test-pull") {
-            foreach (var f in Sync.Pull(Archive.ReadDir(args[1]), args[2], false, Console.WriteLine)) {
+            foreach (var f in Sync.Pull(tg, Archive.ReadDir(args[1]), args[2], false, Console.WriteLine, ts, td)) {
                 var p = Path.Combine(args[3], f.Key.Replace('/', '\\')); Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllBytes(p, f.Value);
             }
             return 0;
         }
+        if (args.Length >= 2 && args[0] == "--test-shot") {   // --test-shot <png> [backups]: a picture of the main (or Backups) window as it is now
+            Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            using (Form f = args.Length > 2 && args[2] == "backups" ? (Form)new BackupsForm(null) : new MainForm()) {
+                var bf = f as BackupsForm; if (bf != null) bf.SelectFirst();
+                f.StartPosition = FormStartPosition.Manual; f.Location = new Point(-4000, -4000); f.ShowInTaskbar = false;
+                var mf = f as MainForm; if (mf != null) { mf.AllowClose = true; mf.AddActivity("Switch \u2192 PC done. PC slot 3 is now 30%, 14h 55m 03s (v1.5.12620)."); }
+                f.Show(); Application.DoEvents();
+                using (var bmp = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height)); bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png); }
+            }
+            return 0;
+        }
         bool created;
-        var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "SilkSyncShowWindow");
-        using (var mutex = new Mutex(true, "SilkSyncTray", out created)) {
+        var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "CherrySyncShowWindow");
+        using (var mutex = new Mutex(true, "CherrySyncTray", out created)) {
             if (!created) { showSignal.Set(); return 0; }   // already running: bring its window up
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            Startup.Migrate();
             var form = new MainForm();
-            var icon = new NotifyIcon { Icon = form.Icon ?? SystemIcons.Application, Text = "SilkSync", Visible = true };
+            var icon = new NotifyIcon { Icon = form.Icon ?? SystemIcons.Application, Text = "CherrySync", Visible = true };
             Action show = () => { form.Show(); if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal; form.Activate(); };
             var menu = new ContextMenuStrip();
-            menu.Items.Add("Open SilkSync", null, (o, e) => show());
+            menu.Items.Add("Open CherrySync", null, (o, e) => show());
             menu.Items.Add("Open backups folder", null, (o, e) => { Directory.CreateDirectory(Sync.BackupRoot); Process.Start("explorer.exe", Sync.BackupRoot); });
-            menu.Items.Add("Exit", null, (o, e) => { icon.Visible = false; form.AllowClose = true; Application.Exit(); });
+            form.Quit = () => { icon.Visible = false; form.AllowClose = true; Application.Exit(); };
+            menu.Items.Add("Quit", null, (o, e) => form.Quit());
             icon.ContextMenuStrip = menu; icon.DoubleClick += (o, e) => show();
             form.CreateControl(); var h = form.Handle;   // make Invoke usable while hidden
             Action<Action> ui = a => { try { form.BeginInvoke(a); } catch { } };
             OnLog = m => ui(() => form.AddActivity(m));
-            Action<string, bool> notify = (m, err) => ui(() => icon.ShowBalloonTip(8000, "SilkSync", m.Length > 250 ? m.Substring(0, 250) + "..." : m, err ? ToolTipIcon.Error : ToolTipIcon.Info));
+            Action<string, bool> notify = (m, err) => ui(() => icon.ShowBalloonTip(8000, "CherrySync", m.Length > 250 ? m.Substring(0, 250) + "..." : m, err ? ToolTipIcon.Error : ToolTipIcon.Info));
             Action<string> state = s => ui(() => form.SetStatus(s));
             new Thread(() => { while (showSignal.WaitOne()) ui(show); }) { IsBackground = true }.Start();
             try { new Server(notify, Log, state).Start(); }
-            catch (Exception e) { MessageBox.Show("SilkSync could not start: " + e.Message, "SilkSync"); return 1; }
-            Log("SilkSync started on " + LanIps() + "; PC save folder: " + (Sync.FindPcSaveDir() ?? "(none)"));
+            catch (Exception e) { MessageBox.Show("CherrySync could not start: " + e.Message, "CherrySync"); return 1; }
+            Log("CherrySync started on " + LanIps() + "; PC save folders: " + string.Join("; ", Game.All.Select(x => x.Name + " = " + (Sync.FindPcSaveDir(x) ?? "(none)"))));
             if (!args.Contains("--minimized")) form.Show();
             Application.Run();
         }

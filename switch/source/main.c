@@ -1,5 +1,5 @@
-// SilkSync - sync the Hollow Knight: Silksong save between this Switch and a PC over Wi-Fi.
-// The PC companion (SilkSync.exe) converts formats and merges achievements; this app reads and
+// CherrySync - sync the Hollow Knight: Silksong save between this Switch and a PC over Wi-Fi.
+// The PC companion (CherrySync.exe) converts formats and merges achievements; this app reads and
 // writes the save, keeps backups on the SD card, and talks to the PC.
 #include <switch.h>
 #include <stdio.h>
@@ -20,19 +20,30 @@
 #include <arpa/inet.h>
 #include "gfx.h"
 
-#define SILKSONG_TID 0x010013C00E930000ULL
 #define PORT 47810
 #define MAGIC 0x59534B53u /* "SKSY" */
-#define CMD_HELLO 1
-#define CMD_PUSH 2
-#define CMD_PULL 3
-#define CMD_LIST_BACKUPS 4   /* PC backups list */
-#define CMD_PULL_BACKUP 5    /* a PC backup, converted for this Switch */
-#define CMD_RESTORE_PC 6     /* put a PC backup back on the PC */
-#define BACKUP_ROOT "sdmc:/switch/SilkSync/backups"
-#define CONFIG_PATH "sdmc:/config/silksync/pc.txt"
+// Every request's payload starts with the game's ID. The four that move a save (push, pull, pull backup,
+// restore on PC) follow it with two more bytes: the slot to copy from and the slot to copy it into.
+#define CMD_HELLO 11
+#define CMD_PUSH 12
+#define CMD_PULL 13
+#define CMD_LIST_BACKUPS 14  /* PC backups list */
+#define CMD_PULL_BACKUP 15   /* a PC backup, converted for this Switch */
+#define CMD_RESTORE_PC 16    /* put a PC backup back on the PC */
+#define CONFIG_PATH "sdmc:/config/cherrysync/pc.txt"
 #define KEEP_BACKUPS 30
 #define MAX_USERS 8
+
+// The games. id is what the PC app knows the game by; backups is the game's folder on the SD card
+// (Silksong's is the top folder, where its backups always were).
+typedef struct { u8 id; u64 tid; const char *name, *backups, *areasFile, *stat3Key; bool areaFromMapZone; } Game;
+#define GAME_COUNT 2
+static const Game GAMES[GAME_COUNT] = {
+    { 0, 0x010013C00E930000ULL, "Silksong",      "sdmc:/switch/CherrySync/backups",               "romfs:/areas.txt",    "\"ShellShards\":", false },
+    { 1, 0x0100633007D48000ULL, "Hollow Knight", "sdmc:/switch/CherrySync/backups/Hollow Knight", "romfs:/areas_hk.txt", "\"dreamOrbs\":",   true  },
+};
+static int g_game = 0; static bool g_gameHas[GAME_COUNT];   // the game shown; which games have a save on this console
+#define GAME (&GAMES[g_game])
 
 // ================================================================ byte buffer / archive
 typedef struct { u8 *p; size_t len, cap; } Buf;
@@ -75,17 +86,15 @@ bad:
 // ================================================================ state
 // hash: FNV-1a 64 of the save's plain JSON (the PC app sends the same for its saves), 0 = unknown.
 typedef struct { bool have; double pct, hours; char ver[24]; char when[24]; char area[40]; unsigned long long hash; int masks, rosaries, shards; } Slot;
-static unsigned long long fnv64(const u8 *d, size_t n) { unsigned long long h = 14695981039346656037ULL; for (size_t i = 0; i < n; i++) { h ^= d[i]; h *= 1099511628211ULL; } return h; }
+// skipFrom..skipTo: bytes left out (the slot number inside the save, so a copy in another slot still counts as the same save).
+static unsigned long long fnv64(const u8 *d, size_t n, size_t skipFrom, size_t skipTo) {
+    unsigned long long h = 14695981039346656037ULL;
+    for (size_t i = 0; i < n; i++) { if (i >= skipFrom && i < skipTo) continue; h ^= d[i]; h *= 1099511628211ULL; }
+    return h;
+}
 static long long secsOf(double hours) { return llround(hours * 3600.0); }
 // Exact play time: "28h 24m 13s".
 static void fmtPlay(double hours, char *o, size_t n) { long long t = secsOf(hours); snprintf(o, n, "%lldh %02lldm %02llds", t / 3600, t / 60 % 60, t % 60); }
-// A play-time difference: "45s", "3m 12s", "1h 05m 00s".
-static void fmtDelta(long long t, char *o, size_t n) {
-    if (t < 0) t = -t;
-    if (t < 60) snprintf(o, n, "%llds", t);
-    else if (t < 3600) snprintf(o, n, "%lldm %02llds", t / 60, t % 60);
-    else snprintf(o, n, "%lldh %02lldm %02llds", t / 3600, t / 60 % 60, t % 60);
-}
 // Same save data? Falls back to equal play time only when a hash is unknown (an older PC app).
 static bool sameSave(const Slot *a, const Slot *b) { return (a->hash && b->hash) ? a->hash == b->hash : secsOf(a->hours) == secsOf(b->hours); }
 typedef struct { AccountUid uid; char nick[64], safe[64]; } User;
@@ -105,28 +114,31 @@ static void setStatus(bool err, const char *fmt, ...) {
 }
 
 // ================================================================ areas
-// romfs:/areas.txt: "Scene<TAB>Region" (exact respawn scene) or "Prefix*<TAB>Region" (longest prefix wins).
+// One table per game in romfs: "Scene<TAB>Region" (exact respawn scene) or "Prefix*<TAB>Region" (longest prefix wins).
+// Hollow Knight's table is keyed by the save's mapZone number instead of a scene.
 typedef struct { char key[48], region[40]; bool prefix; } AreaRule;
-static AreaRule *g_areas = NULL; static int g_areaCount = 0;
+static AreaRule *g_areas[GAME_COUNT]; static int g_areaCount[GAME_COUNT];
 static void loadAreas(void) {
-    FILE *f = fopen("romfs:/areas.txt", "r"); if (!f) return;
-    char line[160]; int cap = 0;
-    while (fgets(line, sizeof line, f)) {
-        if (line[0] == '#' || line[0] == '\n') continue;
-        char *tab = strchr(line, '\t'); if (!tab) continue;
-        *tab = 0; char *reg = tab + 1; reg[strcspn(reg, "\r\n")] = 0;
-        if (g_areaCount == cap) { cap = cap ? cap * 2 : 128; g_areas = realloc(g_areas, cap * sizeof(AreaRule)); }
-        AreaRule *a = &g_areas[g_areaCount++]; size_t kl = strlen(line);
-        a->prefix = kl && line[kl - 1] == '*'; if (a->prefix) line[kl - 1] = 0;
-        snprintf(a->key, sizeof a->key, "%s", line); snprintf(a->region, sizeof a->region, "%s", reg);
+    for (int gi = 0; gi < GAME_COUNT; gi++) {
+        FILE *f = fopen(GAMES[gi].areasFile, "r"); if (!f) continue;
+        char line[160]; int cap = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (line[0] == '#' || line[0] == '\n') continue;
+            char *tab = strchr(line, '\t'); if (!tab) continue;
+            *tab = 0; char *reg = tab + 1; reg[strcspn(reg, "\r\n")] = 0;
+            if (g_areaCount[gi] == cap) { cap = cap ? cap * 2 : 128; g_areas[gi] = realloc(g_areas[gi], cap * sizeof(AreaRule)); }
+            AreaRule *a = &g_areas[gi][g_areaCount[gi]++]; size_t kl = strlen(line);
+            a->prefix = kl && line[kl - 1] == '*'; if (a->prefix) line[kl - 1] = 0;
+            snprintf(a->key, sizeof a->key, "%s", line); snprintf(a->region, sizeof a->region, "%s", reg);
+        }
+        fclose(f);
     }
-    fclose(f);
 }
 // Region of a respawn scene, else the save's currentArea code made readable ("BONE_FOREST" -> "Bone Forest").
 static void areaName(const char *scene, const char *code, char *out, size_t n) {
     out[0] = 0; size_t best = 0;
-    for (int i = 0; i < g_areaCount && scene[0]; i++) {
-        AreaRule *a = &g_areas[i];
+    for (int i = 0; i < g_areaCount[g_game] && scene[0]; i++) {
+        AreaRule *a = &g_areas[g_game][i];
         if (!a->prefix && !strcmp(a->key, scene)) { snprintf(out, n, "%s", a->region); return; }
         size_t kl = strlen(a->key);
         if (a->prefix && kl > best && !strncmp(scene, a->key, kl)) { best = kl; snprintf(out, n, "%s", a->region); }
@@ -139,37 +151,20 @@ static void areaName(const char *scene, const char *code, char *out, size_t n) {
     }
     out[k] = 0;
 }
-// How a backup compares with the saves now, e.g. "Same as your Switch  ·  3m 12s older than your PC".
-// "Same" means identical save data; otherwise the exact play-time difference is shown.
-// compact: "Switch: same  ·  PC: 3m 12s older", for when the long form doesn't fit.
-static void compareText(const Slot *b, const Slot *sw, const Slot *pc, char *o, size_t n, bool *newer, bool compact) {
-    const Slot *cur[2] = { sw, pc }; const char *nm[2] = { "Switch", "PC" };
-    bool have[2], same[2]; long long d[2]; char ds[2][32]; *newer = false; o[0] = 0;
-    for (int i = 0; i < 2; i++) {
-        have[i] = cur[i] && cur[i]->have; same[i] = have[i] && sameSave(b, cur[i]);
-        d[i] = have[i] ? secsOf(b->hours) - secsOf(cur[i]->hours) : 0;
-        if (have[i] && !same[i] && d[i] > 0) *newer = true;
-        fmtDelta(d[i], ds[i], sizeof ds[i]);
-    }
-    if (have[0] && have[1] && same[0] == same[1] && d[0] == d[1]) {   // both the same: one phrase
-        if (same[0]) snprintf(o, n, "Same as your Switch and PC saves");
-        else if (d[0] == 0) snprintf(o, n, "Different from your Switch and PC saves (same play time)");
-        else snprintf(o, n, "%s %s than your Switch and PC saves", ds[0], d[0] < 0 ? "older" : "newer");
-        return;
-    }
-    int l = 0;
-    for (int i = 0; i < 2; i++) {
-        if (!have[i]) continue;
-        const char *sep = l ? "  \xC2\xB7  " : "";
-        if (compact) {
-            if (same[i]) l += snprintf(o + l, n - l, "%s%s: same", sep, nm[i]);
-            else if (d[i] == 0) l += snprintf(o + l, n - l, "%s%s: different", sep, nm[i]);
-            else l += snprintf(o + l, n - l, "%s%s: %s %s", sep, nm[i], ds[i], d[i] < 0 ? "older" : "newer");
-        } else if (same[i]) l += snprintf(o + l, n - l, "%sSame as your %s", sep, nm[i]);
-        else if (d[i] == 0) l += snprintf(o + l, n - l, "%sDifferent from your %s (same play time)", sep, nm[i]);
-        else l += snprintf(o + l, n - l, "%s%s %s than your %s", sep, ds[i], d[i] < 0 ? "older" : "newer", nm[i]);
-        if (l >= (int)n) break;
-    }
+// Where a backed-up save is right now, e.g. "Now in Switch slot 1 and PC slot 3" / "Now in Switch slot 1  ·  not on the PC" /
+// "Not on the Switch or the PC now". sw / pc: the four current slots of each side (pc = NULL when not connected).
+// *gone is set when no slot holds it any more, i.e. this backup is the only copy.
+static int holderSlot(const Slot *b, const Slot *slots) {   // which of the four slots holds this same save (0 = none)
+    for (int k = 1; slots && k <= 4; k++) if (slots[k].have && sameSave(b, &slots[k])) return k;
+    return 0;
+}
+static void whereText(const Slot *b, const Slot *sw, const Slot *pc, char *o, size_t n, bool *gone) {
+    int a = holderSlot(b, sw), c = holderSlot(b, pc); *gone = !a && !c;
+    if (!pc) { if (a) snprintf(o, n, "Now in Switch slot %d", a); else snprintf(o, n, "Not on the Switch now"); }
+    else if (a && c) snprintf(o, n, "Now in Switch slot %d and PC slot %d", a, c);
+    else if (a) snprintf(o, n, "Now in Switch slot %d  \xC2\xB7  not on the PC", a);
+    else if (c) snprintf(o, n, "Now in PC slot %d  \xC2\xB7  not on the Switch", c);
+    else snprintf(o, n, "Not on the Switch or the PC now");
 }
 // "[mask] 6   [rosary] 40   [shard] 17" on one line; draw=false only measures. Returns the width.
 static int drawStats(int x, int y, const Slot *b, bool draw) {
@@ -177,71 +172,93 @@ static int drawStats(int x, int y, const Slot *b, bool draw) {
     int w = 0;
     for (int i = 0; i < 3; i++) {
         char t[16]; snprintf(t, sizeof t, "%d", v[i]);
-        if (draw) { drawIcon(ic[i], x + w, y + 1); drawText(F_SMALL, x + w + ICO_SIZE + 6, y, C_BONE, t); }
+        if (draw) { drawIcon(ic[i], x + w, y + 1); drawText(F_SMALL, x + w + ICO_SIZE + 6, y, C_TEXT, t); }
         w += ICO_SIZE + 6 + textWidth(F_SMALL, t) + (i < 2 ? 22 : 0);
     }
     return w;
 }
-static void drawCard(int x, int y, int w, int h, const char *title, const char *sub, Slot *mine, Slot *other, const char *empty) {
-    fillRound(x, y, w, h, 18, COL(16, 6, 9, 200));
-    strokeRound(x, y, w, h, 18, COL(237, 227, 209, 60));
-    fillRect(x + 28, y + 68, w - 56, 1, COL(196, 40, 58, 140));
-    drawText(F_HEAD, x + 28, y + 24, C_BONE, title);
-    if (sub && *sub) { int sw = textWidth(F_SMALL, sub); drawText(F_SMALL, x + w - 28 - sw, y + 30, C_DIM, sub); }
-    int yy = y + 86, any = 0;
-    for (int s = 1; s <= 4; s++) {
+// One side's card: all four slots, one row each (empty ones included), so it is clear where a copy can go.
+// Each save is tagged with where its twin is on the other side ("SAME AS PC SLOT 3") or that it has none
+// ("ONLY ON SWITCH"); tagOther = the other side's name, NULL = no tags (PC not connected).
+#define CARD_ROW 72
+static void drawCard(int x, int y, int w, int h, const char *title, const char *sub, Slot *mine, Slot *other, const char *self, const char *tagOther, const char *empty) {
+    fillRound(x, y, w, h, 18, C_PANEL(200));
+    strokeRound(x, y, w, h, 18, C_INK(60));
+    fillRect(x + 28, y + 58, w - 56, 1, C_ACC(140));
+    drawText(F_HEAD, x + 28, y + 16, C_TEXT, title);
+    if (sub && *sub) { int sw = textWidth(F_SMALL, sub); drawText(F_SMALL, x + w - 28 - sw, y + 22, C_DIM, sub); }
+    bool any = false; for (int s = 1; s <= 4; s++) any |= mine[s].have;
+    if (!any) { drawTextWrap(F_BODY, x + 28, y + 86, w - 56, C_DIM, empty); return; }
+    // The tag's wording: the longest of three forms that fits on EVERY row, so the whole card reads the same way.
+    const int tx = x + 168, avail = x + w - 24 - tx; int form = 0;
+    char tags[5][3][48]; int twin[5] = {0};
+    for (int s = 1; s <= 4 && tagOther; s++) {
         if (!mine[s].have) continue;
-        any = 1;
-        char b[96];
-        snprintf(b, sizeof b, "SLOT %d", s); drawText(F_SMALL, x + 28, yy + 2, C_DIM, b);
-        if (other[s].have && !sameSave(&mine[s], &other[s]) && secsOf(mine[s].hours) > secsOf(other[s].hours)) {   // "more play time" tag on the slot's title row
-            const char *t = "MORE PLAY TIME"; int tw = textWidth(F_SMALL, t);
-            fillRound(x + w - 28 - tw - 24, yy, tw + 24, 28, 14, C_CRIMSON);
-            drawText(F_SMALL, x + w - 28 - tw - 12, yy + 2, C_BONE, t);
-        }
-        snprintf(b, sizeof b, "%.0f%%", mine[s].pct); drawText(F_BIG, x + 28, yy + 24, C_BONE, b);
-        char pt[32]; fmtPlay(mine[s].hours, pt, sizeof pt);
-        snprintf(b, sizeof b, "%s played%s%s", pt, mine[s].area[0] ? "  \xC2\xB7  " : "", mine[s].area);
-        drawText(F_BODY, x + 150, yy + 30, C_BONE, b);
-        // what the save holds, then the game version and when it was saved
-        drawStats(x + 150, yy + 62, &mine[s], true);
-        snprintf(b, sizeof b, "v%s%s%s", mine[s].ver, mine[s].when[0] ? "  \xC2\xB7  saved " : "", mine[s].when);
-        drawText(F_SMALL, x + 150, yy + 92, C_DIM, b);
-        yy += 126;
-        if (yy > y + h - 120) break;
+        twin[s] = holderSlot(&mine[s], other);
+        if (twin[s]) { snprintf(tags[s][0], 48, "SAME AS %s SLOT %d", tagOther, twin[s]); snprintf(tags[s][1], 48, "= %s SLOT %d", tagOther, twin[s]); snprintf(tags[s][2], 48, "= %s %d", tagOther, twin[s]); }
+        else { snprintf(tags[s][0], 48, "ONLY ON %s", self); snprintf(tags[s][1], 48, "ONLY ON %s", self); snprintf(tags[s][2], 48, "ONLY HERE"); }
+        int room = avail - drawStats(0, 0, &mine[s], false) - 14;
+        while (twin[s] && form < 2 && textWidth(F_SMALL, tags[s][form]) + 24 > room) form++;
     }
-    if (!any) drawTextWrap(F_BODY, x + 28, y + 96, w - 56, C_DIM, empty);
+    for (int s = 1; s <= 4; s++) {
+        int ry = y + 64 + (s - 1) * CARD_ROW; const Slot *m = &mine[s]; char b[128];
+        if (s > 1) fillRect(x + 28, ry - 2, w - 56, 1, C_INK(22));
+        // slot number in a small disc
+        fillCircle(x + 42, ry + 34, 15, m->have ? C_INK(46) : C_INK(20));
+        snprintf(b, sizeof b, "%d", s); drawText(F_BOLD, x + 42 - textWidth(F_BOLD, b) / 2, ry + 18, m->have ? C_TEXT : C_DIM, b);
+        if (!m->have) { drawText(F_BODY, x + 72, ry + 18, C_FAINT, "Empty"); continue; }
+        snprintf(b, sizeof b, "%.0f%%", m->pct); drawText(F_BIG, x + 70, ry + 6, C_TEXT, b);
+        // play time and area (smaller type when the area's name is long)
+        char pt[32]; fmtPlay(m->hours, pt, sizeof pt);
+        snprintf(b, sizeof b, "%s%s%s", pt, m->area[0] ? "  \xC2\xB7  " : "", m->area);
+        if (textWidth(F_BODY, b) <= avail) drawText(F_BODY, tx, ry + 4, C_TEXT, b); else drawText(F_SMALL, tx, ry + 7, C_TEXT, b);
+        // what the save holds, then where its twin is
+        int statW = drawStats(tx, ry + 35, m, true);
+        if (!tagOther) continue;
+        int f = twin[s] ? form : 0;   // a save with no twin words its own tag as fully as its row allows
+        while (!twin[s] && f < 2 && textWidth(F_SMALL, tags[s][f]) + 24 > avail - statW - 14) f++;
+        const char *t = tags[s][f]; int tw = textWidth(F_SMALL, t), px = x + w - 24 - tw - 24;
+        if (tw + 24 > avail - statW - 14) continue;
+        if (twin[s]) strokeRound(px, ry + 35, tw + 24, 28, 14, C_INK(110)); else fillRound(px, ry + 35, tw + 24, 28, 14, C_ACCENT);
+        drawText(F_SMALL, px + 12, ry + 37, twin[s] ? C_DIM : C_ON_ACC, t);
+    }
 }
 
+static int otherGame(void) {   // the other game, if this console has a save for it; else -1
+    for (int i = 1; i < GAME_COUNT; i++) { int gi = (g_game + i) % GAME_COUNT; if (g_gameHas[gi]) return gi; }
+    return -1;
+}
 static void drawHints(void) {
-    const char *l[7] = { "A", "Y", "X", "\xE2\x88\x92", "L" }, *t[7] = { "Send to PC", "Get from PC", "Refresh", "PC address", "Backups" };
+    const char *l[8] = { "A", "Y", "X", "\xE2\x88\x92", "L" }, *t[8] = { "Send to PC", "Get from PC", "Refresh", "PC address", "Backups" };
     int n = 5;
     if (g_userCount > 1) { l[n] = "R"; t[n++] = "Switch user"; }
+    if (otherGame() >= 0) { l[n] = "B"; t[n++] = GAMES[otherGame()].name; }
     l[n] = "+"; t[n++] = "Exit";
     drawHintBar(l, t, n);
 }
 
 static void drawScreen(void) {
     gfxBegin();
-    drawLogo(48, 28);
-    drawText(F_TITLE, 178, 40, C_BONE, "SILKSYNC");
-    drawText(F_BODY, 182, 104, C_DIM, "Hollow Knight: Silksong  \xC2\xB7  Switch \xE2\x86\x94 PC save sync");
+    drawWordmark(44, 20);
+    char sub[96]; snprintf(sub, sizeof sub, "%s  \xC2\xB7  Switch \xE2\x86\x94 PC save sync", g_game == 0 ? "Hollow Knight: Silksong" : GAME->name);
+    drawText(F_BODY, 150, 118, C_PAGE_DIM, sub);
     char me[64]; snprintf(me, sizeof me, "This Switch: %s", g_myIp ? inet_ntoa((struct in_addr){ g_myIp }) : "no Wi-Fi");
-    drawText(F_SMALL, SCR_W - 56 - textWidth(F_SMALL, me), 58, C_DIM, me);
-    fillRect(56, 160, SCR_W - 112, 1, COL(196, 40, 58, 160));   // thread divider with a small knot
-    fillCircle(SCR_W / 2, 160.5f, 4, C_CRIMSON);
+    drawText(F_SMALL, SCR_W - 56 - textWidth(F_SMALL, me), 58, C_PAGE_DIM, me);
+    fillRect(56, 160, SCR_W - 112, 1, C_PAGE_LINE);   // divider with a small knot
+    fillCircle(SCR_W / 2, 160.5f, 4, C_PAGE);
 
     char swSub[96]; snprintf(swSub, sizeof swSub, "%s", g_userCount ? g_users[g_user].nick : "");
-    drawCard(56, 186, 560, 336, "SWITCH", swSub, g_sw, g_pcSlots, g_swRead ? "No save slots yet." : "Could not read the save.");
-    drawCard(664, 186, 560, 336, "PC", g_havePc ? g_pcName : "not connected", g_pcSlots, g_sw,
-             g_havePc ? "No Silksong save on the PC yet." : "Open SilkSync on the PC, then press X. Or press \xE2\x88\x92 to type its address.");
+    drawCard(56, 176, 560, 356, "SWITCH", swSub, g_sw, g_pcSlots, "SWITCH", g_havePc ? "PC" : NULL, g_swRead ? "No save slots yet." : "Could not read the save.");
+    char noPc[80]; snprintf(noPc, sizeof noPc, "No %s save on the PC yet.", GAME->name);
+    drawCard(664, 176, 560, 356, "PC", g_havePc ? g_pcName : "not connected", g_pcSlots, g_sw, "PC", "SWITCH",
+             g_havePc ? noPc : "Open CherrySync on the PC, then press X. Or press \xE2\x88\x92 to type its address.");
 
     const char *msg = g_status[0] ? g_status : g_pcWarn;
     if (*msg) {
         bool err = g_status[0] ? g_statusErr : true;
-        fillRound(56, 540, SCR_W - 112, 104, 14, COL(16, 6, 9, 215));
-        fillRound(56, 540, 6, 104, 3, err ? C_CRIMSON : C_BONE);
-        Col c = err ? COL(255, 200, 200, 255) : C_BONE;   // long messages switch to the small font so they fit the box
+        fillRound(56, 540, SCR_W - 112, 104, 14, C_PANEL(215));
+        fillRound(56, 540, 6, 104, 3, err ? C_ACCENT : C_TEXT);
+        Col c = err ? C_WARN_SOFT : C_TEXT;   // long messages switch to the small font so they fit the box
         if (wrapLines(F_BODY, SCR_W - 160, msg) <= 3) drawTextWrapN(F_BODY, 80, 548, SCR_W - 160, c, msg, 3);
         else drawTextWrapN(F_SMALL, 80, 543, SCR_W - 160, c, msg, 4);
     }
@@ -250,16 +267,16 @@ static void drawScreen(void) {
 
 static void overlay(const char *title, const char *body, bool askConfirm) {
     drawScreen();
-    fillRect(0, 0, SCR_W, SCR_H, COL(6, 2, 4, 170));
+    fillRect(0, 0, SCR_W, SCR_H, C_SCRIM);
     int w = 760, h = askConfirm ? 330 : 190, x = (SCR_W - w) / 2, y = (SCR_H - h) / 2 - 20;
-    fillRound(x, y, w, h, 22, COL(24, 9, 13, 245));
-    strokeRound(x, y, w, h, 22, COL(196, 40, 58, 200));
-    drawText(F_HEAD, x + 36, y + 30, C_BONE, title);
-    fillRect(x + 36, y + 74, w - 72, 1, COL(196, 40, 58, 160));
-    drawTextWrap(F_BODY, x + 36, y + 92, w - 72, C_BONE, body);
+    fillRound(x, y, w, h, 22, C_DIALOG);
+    strokeRound(x, y, w, h, 22, C_ACC(200));
+    drawText(F_HEAD, x + 36, y + 30, C_TEXT, title);
+    fillRect(x + 36, y + 74, w - 72, 1, C_ACC(160));
+    drawTextWrap(F_BODY, x + 36, y + 92, w - 72, C_TEXT, body);
     if (askConfirm) {   // buttons centred along the bottom of the dialog
         int bw = buttonWidth("Confirm") + 48 + buttonWidth("Cancel"), bx = x + (w - bw) / 2, by = y + h - 58;
-        fillRect(x + 36, by - 16, w - 72, 1, COL(237, 227, 209, 40));
+        fillRect(x + 36, by - 16, w - 72, 1, C_INK(40));
         drawButton(bx, by, "A", "Confirm", NULL); drawButton(bx + buttonWidth("Confirm") + 48, by, "B", "Cancel", NULL);
     }
     gfxPresent();
@@ -280,19 +297,20 @@ static Result mountSave(void) {
     if (g_mounted) return 0;
     if (g_userCount == 0) return MAKERESULT(Module_Libnx, LibnxError_NotFound);
     FsFileSystem fs;
-    Result rc = fsOpen_SaveData(&fs, SILKSONG_TID, g_users[g_user].uid);
+    Result rc = fsOpen_SaveData(&fs, GAME->tid, g_users[g_user].uid);
     if (R_FAILED(rc)) return rc;
     if (fsdevMountDevice("save", fs) == -1) { fsFsClose(&fs); return MAKERESULT(Module_Libnx, LibnxError_NotFound); }
     g_mounted = true; return 0;
 }
 static void unmountSave(void) { if (g_mounted) { fsdevUnmountDevice("save"); g_mounted = false; } }
 
-static void findUsers(void) {
+static void findUsers(void) {   // the profiles that have a save for the current game
     AccountUid uids[MAX_USERS]; s32 n = 0;
+    g_userCount = 0; g_user = 0;
     if (R_FAILED(accountListAllUsers(uids, MAX_USERS, &n))) return;
-    for (s32 i = 0; i < n; i++) {
+    for (s32 i = 0; i < n && g_userCount < MAX_USERS; i++) {
         FsFileSystem fs;
-        if (R_FAILED(fsOpen_SaveData(&fs, SILKSONG_TID, uids[i]))) continue;
+        if (R_FAILED(fsOpen_SaveData(&fs, GAME->tid, uids[i]))) continue;
         fsFsClose(&fs);
         User *u = &g_users[g_userCount++];
         u->uid = uids[i]; strcpy(u->nick, "?");
@@ -377,21 +395,24 @@ static void removeTree(const char *path) {
     }
     rmdir(path);
 }
-static void pruneBackups(void) {  // keep the newest KEEP_BACKUPS folders (names start with a timestamp)
-    DIR *d = opendir(BACKUP_ROOT); if (!d) return;
+// A backup folder made by CherrySync: "YYYY-MM-DD_HH-MM-SS <nick> <what>". Anything else in the backups folder
+// (such as another game's subfolder) is never listed, pruned or deleted.
+static bool isBackupName(const char *nm) { return strlen(nm) >= 21 && nm[0] >= '0' && nm[0] <= '9' && nm[4] == '-' && nm[10] == '_'; }
+static void pruneBackups(void) {  // keep the newest KEEP_BACKUPS folders of the current game
+    DIR *d = opendir(GAME->backups); if (!d) return;
     char *names[512]; int n = 0; struct dirent *de;
-    while ((de = readdir(d)) && n < 512) if (de->d_name[0] != '.') names[n++] = strdup(de->d_name);
+    while ((de = readdir(d)) && n < 512) if (isBackupName(de->d_name)) names[n++] = strdup(de->d_name);
     closedir(d);
     qsort(names, n, sizeof *names, cmpStr);
     for (int i = 0; i < n; i++) {
-        if (i < n - KEEP_BACKUPS) { char p[700]; snprintf(p, sizeof p, "%s/%s", BACKUP_ROOT, names[i]); removeTree(p); }
+        if (i < n - KEEP_BACKUPS) { char p[700]; snprintf(p, sizeof p, "%s/%s", GAME->backups, names[i]); removeTree(p); }
         free(names[i]);
     }
 }
 static bool backupArchive(const u8 *ar, size_t len, const char *tag, char *outDir, size_t outLen) {
     Entry *e; int n = archiveParse(ar, len, &e); if (n < 0) return false;
     char ts[40]; localStamp(ts, sizeof ts);
-    snprintf(outDir, outLen, "%s/%s %s %s", BACKUP_ROOT, ts, g_users[g_user].safe, tag);
+    snprintf(outDir, outLen, "%s/%s %s %s", GAME->backups, ts, g_users[g_user].safe, tag);
     bool ok = true;
     for (int i = 0; i < n; i++) {
         char p[900]; snprintf(p, sizeof p, "%s/%s", outDir, e[i].name);
@@ -423,12 +444,31 @@ static void jsonStr(const char *s, const char *key, char *out, size_t n) {
 static void slotFromJson(const u8 *d, size_t n, Slot *out) {
     char *s = malloc(n + 1); memcpy(s, d, n); s[n] = 0;
     out->have = true; out->pct = jsonNum(s, "\"completionPercentage\":");
-    out->hash = fnv64(d, n);
-    out->masks = (int)jsonNum(s, "\"maxHealth\":"); out->rosaries = (int)jsonNum(s, "\"geo\":"); out->shards = (int)jsonNum(s, "\"ShellShards\":");
+    const char *pid = jsonFind(s, "\"profileID\":");
+    size_t pi = pid ? (size_t)(pid - s) : n, pe = pi;
+    while (pe < n && s[pe] >= '0' && s[pe] <= '9') pe++;
+    out->hash = fnv64(d, n, pi, pe);
+    // rosaries = the currency (geo in Hollow Knight); shards = the game's third stat (shell shards / essence)
+    out->masks = (int)jsonNum(s, "\"maxHealth\":"); out->rosaries = (int)jsonNum(s, "\"geo\":"); out->shards = (int)jsonNum(s, GAME->stat3Key);
     out->hours = jsonNum(s, "\"playTime\":") / 3600.0; jsonStr(s, "\"version\":\"", out->ver, sizeof out->ver);
-    char scene[64], code[40]; jsonStr(s, "\"respawnScene\":\"", scene, sizeof scene); jsonStr(s, "\"currentArea\":\"", code, sizeof code);
+    char scene[64], code[40] = "";
+    if (GAME->areaFromMapZone) snprintf(scene, sizeof scene, "%d", (int)jsonNum(s, "\"mapZone\":"));
+    else { jsonStr(s, "\"respawnScene\":\"", scene, sizeof scene); jsonStr(s, "\"currentArea\":\"", code, sizeof code); }
     areaName(scene, code, out->area, sizeof out->area);
     free(s);
+}
+// A save records which slot it belongs to ("profileID"); a copy into another slot gets that slot's number
+// (the PC app does the same). Every other byte stays as it was. Returns a new buffer to free.
+static u8 *withProfileId(const u8 *d, size_t n, int slot, size_t *outLen) {
+    char *s = malloc(n + 2); if (!s) abort();
+    memcpy(s, d, n); s[n] = 0; *outLen = n;
+    const char *q = jsonFind(s, "\"profileID\":");
+    size_t i = q ? (size_t)(q - s) : n, e = i;
+    while (e < n && s[e] >= '0' && s[e] <= '9') e++;
+    if (e == i) return (u8 *)s;
+    u8 *o = malloc(n + 2); if (!o) abort();
+    memcpy(o, s, i); o[i] = (u8)('0' + slot); memcpy(o + i + 1, s + e, n - e);
+    *outLen = i + 1 + (n - e); free(s); return o;
 }
 static int slotOfName(const char *name) {  // "userN.dat" -> N (1..4), else 0
     int slot = 0; char want[16];
@@ -447,11 +487,11 @@ static void readSwitchSummary(void) {
     unmountSave(); bufFree(&ar);
 }
 
-static bool silksongRunning(void) {
+static bool gameRunning(void) {   // is the current game open on this console?
     u64 pid = 0, tid = 0;
     if (R_FAILED(pmdmntGetApplicationProcessId(&pid))) return false;
     if (R_FAILED(pminfoGetProgramId(&tid, pid))) return true;
-    return tid == SILKSONG_TID;
+    return tid == GAME->tid;
 }
 
 // ================================================================ network
@@ -481,17 +521,19 @@ static int connectTo(struct in_addr a, int ms) {
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     return s;
 }
-static bool requestTo(struct in_addr a, int connectMs, u32 cmd, const u8 *payload, size_t len, u32 *status, Buf *out) {
+// src / dst: the slot to copy from and into, for the commands that move a save (0 otherwise).
+static bool requestTo(struct in_addr a, int connectMs, u32 cmd, int src, int dst, const u8 *payload, size_t len, u32 *status, Buf *out) {
     int s = connectTo(a, connectMs); if (s < 0) return false;
-    u32 hdr[3] = { MAGIC, cmd, (u32)len };
-    bool ok = sendAll(s, (u8 *)hdr, 12) && (len == 0 || sendAll(s, payload, len));
+    u8 head[3] = { GAME->id, (u8)src, (u8)dst }; u32 hl = (cmd == CMD_HELLO || cmd == CMD_LIST_BACKUPS) ? 1 : 3;
+    u32 hdr[3] = { MAGIC, cmd, (u32)(hl + len) };
+    bool ok = sendAll(s, (u8 *)hdr, 12) && sendAll(s, head, hl) && (len == 0 || sendAll(s, payload, len));
     u32 rh[3];
     if (ok) ok = recvAll(s, (u8 *)rh, 12) && rh[0] == MAGIC && rh[2] < 64 * 1024 * 1024;
     if (ok) { out->len = 0; bufReserve(out, rh[2] + 1); ok = recvAll(s, out->p, rh[2]); out->len = rh[2]; out->p[out->len] = 0; *status = rh[1]; }
     close(s); return ok;
 }
-static bool request(u32 cmd, const u8 *payload, size_t len, u32 *status, Buf *out) {
-    return requestTo(g_pc, 3000, cmd, payload, len, status, out);
+static bool request(u32 cmd, int src, int dst, const u8 *payload, size_t len, u32 *status, Buf *out) {
+    return requestTo(g_pc, 3000, cmd, src, dst, payload, len, status, out);
 }
 
 // HELLO reply: lines "name=", "slot=n|pct|hours|version|when|area|hash|masks|rosaries|shards", "warn=".
@@ -517,7 +559,7 @@ static void parseHello(const char *t) {
 }
 static bool helloAt(struct in_addr a, int ms) {
     Buf r = {0}; u32 st = 1;
-    bool ok = requestTo(a, ms, CMD_HELLO, NULL, 0, &st, &r) && st == 0;
+    bool ok = requestTo(a, ms, CMD_HELLO, 0, 0, NULL, 0, &st, &r) && st == 0;
     if (ok) { g_pc = a; g_havePc = true; parseHello((char *)r.p); }
     bufFree(&r); return ok;
 }
@@ -599,7 +641,7 @@ static void askPcIp(void) {
     swkbdConfigSetType(&kbd, SwkbdType_NumPad);
     swkbdConfigSetLeftOptionalSymbolKey(&kbd, ".");
     swkbdConfigSetStringLenMax(&kbd, 15);
-    swkbdConfigSetHeaderText(&kbd, "PC address (shown in the SilkSync window on the PC)");
+    swkbdConfigSetHeaderText(&kbd, "PC address (shown in the CherrySync window on the PC)");
     struct in_addr a;
     if (savedPc(&a)) swkbdConfigSetInitialText(&kbd, inet_ntoa(a));
     Result rc = swkbdShow(&kbd, out, sizeof out);
@@ -609,32 +651,95 @@ static void askPcIp(void) {
     overlay("CONNECTING", "Asking the PC at that address...", false);
     netInfo();
     if (helloAt(a, 4000)) { rememberPc(); setStatus(false, "Connected to the PC."); }
-    else setStatus(true, "No answer from %s. Check that SilkSync is open on the PC and both are on the same network.", out);
+    else setStatus(true, "No answer from %s. Check that CherrySync is open on the PC and both are on the same network.", out);
 }
 
 // ================================================================ actions
-static void confirmText(char *o, size_t n, const Slot *src, const char *sName, const Slot *dst, const char *dName) {
-    int l = 0; o[0] = 0; bool warn = false;
-    for (int s = 1; s <= 4 && l < (int)n; s++) {
-        if (!src[s].have) continue;
-        char sa[48] = "", da[48] = "";
-        if (src[s].area[0]) snprintf(sa, sizeof sa, ", %s", src[s].area);
-        if (dst[s].area[0]) snprintf(da, sizeof da, ", %s", dst[s].area);
-        char sp[32], dp[32]; fmtPlay(src[s].hours, sp, sizeof sp); fmtPlay(dst[s].hours, dp, sizeof dp);
-        if (dst[s].have && sameSave(&src[s], &dst[s]))
-            l += snprintf(o + l, n - l, "Slot %d: the %s and the %s already have the same save (%.0f%%, %s%s).\n", s, sName, dName, src[s].pct, sp, sa);
-        else if (dst[s].have)
-            l += snprintf(o + l, n - l, "Slot %d: the %s's %.0f%% (%s%s) replaces the %s's %.0f%% (%s%s).\n", s, sName, src[s].pct, sp, sa, dName, dst[s].pct, dp, da);
-        else
-            l += snprintf(o + l, n - l, "Slot %d: the %s's %.0f%% (%s%s) is copied to the %s.\n", s, sName, src[s].pct, sp, sa, dName);
-        if (dst[s].have && !sameSave(&src[s], &dst[s]) && secsOf(dst[s].hours) > secsOf(src[s].hours)) warn = true;
+// A sync copies ONE slot into a slot the player picks; nothing else on the receiving side is touched.
+static void slotLine(const Slot *s, char *o, size_t n) {   // "30%, 14h 55m 03s, City of Tears"
+    char pt[32]; fmtPlay(s->hours, pt, sizeof pt);
+    snprintf(o, n, "%.0f%%, %s%s%s", s->pct, pt, s->area[0] ? ", " : "", s->area);
+}
+// A list over the main screen: up / down to move, A to choose, B to cancel. Returns the row chosen, or -1.
+// tags[i] (may be NULL) is shown at the right of row i, in red when warn[i].
+static int pickList(const char *title, const char *intro, char lines[][160], const char *const *tags, const bool *warn, int n, int sel) {
+    while (appletMainLoop()) {
+        drawScreen();
+        fillRect(0, 0, SCR_W, SCR_H, C_SCRIM);
+        const int w = 940, rowH = 54, h = 132 + n * rowH + 76, x = (SCR_W - w) / 2, y = (SCR_H - h) / 2 - 10;
+        fillRound(x, y, w, h, 22, C_DIALOG);
+        strokeRound(x, y, w, h, 22, C_ACC(200));
+        drawText(F_HEAD, x + 36, y + 30, C_TEXT, title);
+        fillRect(x + 36, y + 74, w - 72, 1, C_ACC(160));
+        drawText(F_SMALL, x + 36, y + 86, C_DIM, intro);
+        for (int i = 0; i < n; i++) {
+            int ry = y + 128 + i * rowH;
+            fillRound(x + 24, ry, w - 48, rowH - 8, 12, i == sel ? C_ROW_SEL : C_PANEL(190));
+            if (i == sel) strokeRound(x + 24, ry, w - 48, rowH - 8, 12, C_ACC(230));
+            drawText(F_BODY, x + 44, ry + 6, C_TEXT, lines[i]);
+            if (tags && tags[i]) drawText(F_SMALL, x + w - 44 - textWidth(F_SMALL, tags[i]), ry + 10, warn && warn[i] ? C_WARN : C_GOOD, tags[i]);
+        }
+        int bw = buttonWidth("Choose") + 48 + buttonWidth("Cancel"), bx = x + (w - bw) / 2, by = y + h - 54;
+        drawButton(bx, by, "A", "Choose", NULL); drawButton(bx + buttonWidth("Choose") + 48, by, "B", "Cancel", NULL);
+        gfxPresent();
+        u64 k = waitButtons(HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus);
+        if (k & (HidNpadButton_B | HidNpadButton_Plus)) return -1;
+        if (k & HidNpadButton_A) return sel;
+        if ((k & HidNpadButton_AnyUp) && sel > 0) sel--;
+        if ((k & HidNpadButton_AnyDown) && sel < n - 1) sel++;
     }
-    if (warn && l < (int)n) l += snprintf(o + l, n - l, "Careful: the %s has MORE play time on a slot above.\n", dName);
-    if (l < (int)n) snprintf(o + l, n - l, "The %s save is backed up first.", dName);
+    return -1;
+}
+// Which slot to copy from. With only one save there is nothing to ask. Returns the slot, or 0 if cancelled.
+static int pickSource(const Slot *slots, const char *sName) {
+    int map[4], n = 0; char lines[4][160];
+    for (int s = 1; s <= 4; s++) {
+        if (!slots[s].have) continue;
+        char d[112]; slotLine(&slots[s], d, sizeof d);
+        snprintf(lines[n], sizeof lines[n], "Slot %d:  %s", s, d); map[n++] = s;
+    }
+    if (n == 0) return 0;
+    if (n == 1) return map[0];
+    char title[64]; snprintf(title, sizeof title, "WHICH %s SAVE?", sName);
+    int i = pickList(title, "Pick the save to copy.", lines, NULL, NULL, n, 0);
+    return i < 0 ? 0 : map[i];
+}
+// Which slot to copy it into. All four slots are offered and the first empty one is preselected, so replacing
+// a save is always a deliberate pick. Returns the slot, or 0 if cancelled.
+static int pickDest(const Slot *src, const Slot *slots, const char *dName) {
+    char lines[4][160]; const char *tags[4]; bool warn[4]; int sel = -1;
+    for (int s = 1; s <= 4; s++) {
+        if (slots[s].have) {
+            char d[112]; slotLine(&slots[s], d, sizeof d);
+            snprintf(lines[s - 1], sizeof lines[0], "Slot %d:  %s", s, d);
+            bool same = sameSave(src, &slots[s]);
+            tags[s - 1] = same ? "SAME SAVE" : secsOf(slots[s].hours) > secsOf(src->hours) ? "REPLACE  \xC2\xB7  HAS MORE PLAY TIME" : "REPLACE"; warn[s - 1] = !same;
+        } else {
+            snprintf(lines[s - 1], sizeof lines[0], "Slot %d:  empty", s); tags[s - 1] = "EMPTY"; warn[s - 1] = false;
+            if (sel < 0) sel = s - 1;
+        }
+    }
+    char title[64], intro[160]; snprintf(title, sizeof title, "INTO WHICH %s SLOT?", dName);
+    char d[112]; slotLine(src, d, sizeof d); snprintf(intro, sizeof intro, "Copying:  %s", d);
+    int i = pickList(title, intro, lines, tags, warn, 4, sel < 0 ? 0 : sel);
+    return i < 0 ? 0 : i + 1;
+}
+// The last question before a copy. sWhat: "The Switch's slot 1" / "This backup". Returns the dialog title.
+static const char *confirmText(char *o, size_t n, const Slot *src, const char *sWhat, const Slot *dst, int dstSlot, const char *dName) {
+    char a[112], b[112]; slotLine(src, a, sizeof a);
+    if (!dst->have) {
+        snprintf(o, n, "%s (%s) is copied into %s slot %d, which is empty.\nNothing is replaced, and the other slots are not touched.", sWhat, a, dName, dstSlot);
+        return "COPY INTO AN EMPTY SLOT?";
+    }
+    slotLine(dst, b, sizeof b);
+    if (sameSave(src, dst)) { snprintf(o, n, "%s slot %d already holds this same save (%s).\nCopying it again changes nothing.", dName, dstSlot, b); return "COPY IT AGAIN?"; }
+    snprintf(o, n, "%s (%s)\nREPLACES %s slot %d (%s).\n%sThe %s save is backed up first. The other slots are not touched.", sWhat, a, dName, dstSlot, b,
+             secsOf(dst->hours) > secsOf(src->hours) ? "Careful: the save being replaced has MORE play time.\n" : "", dName);
+    return "REPLACE THIS SLOT?";
 }
 
-static void doPush(void) {
-    if (silksongRunning()) { setStatus(true, "Close Silksong on the Switch first (Home, then X), so the save is complete."); return; }
+static void doPush(int src, int dst) {   // the Switch's slot src -> PC slot dst
+    if (gameRunning()) { setStatus(true, "Close %s on the Switch first (Home, then X), so the save is complete.", GAME->name); return; }
     overlay("SENDING", "Reading the Switch save...", false);
     Buf ar = {0};
     bool ok = R_SUCCEEDED(mountSave()) && packSave(&ar);
@@ -644,7 +749,7 @@ static void doPush(void) {
     backupArchive(ar.p, ar.len, "sent to PC", dir, sizeof dir);   // a copy of exactly what was sent
     overlay("SENDING", "Sending to the PC and applying it there. This can take about 20 seconds while Steam updates achievements...", false);
     Buf r = {0}; u32 st = 1;
-    if (!request(CMD_PUSH, ar.p, ar.len, &st, &r)) setStatus(true, "Lost the connection to the PC. Check the SilkSync window on the PC.");
+    if (!request(CMD_PUSH, src, dst, ar.p, ar.len, &st, &r)) setStatus(true, "Lost the connection to the PC. Check the CherrySync window on the PC.");
     else setStatus(st != 0, "%s%s", st == 0 ? "" : "The PC refused: ", (char *)r.p);
     bufFree(&ar); bufFree(&r);
 }
@@ -670,37 +775,48 @@ static int writeEntries(Entry *e, int n, char *msg, size_t msgLen, int *failed) 
     return written;
 }
 
-// Builds what to apply from a backup folder on the SD card: its slots and their restore points replace the
-// current ones (shared.dat is left alone, so no achievements are lost).
-static bool buildFromSdBackup(const Buf *snap, const Buf *cur, const char *when, Buf *out) {
+static void putEntry(Buf *ar, const char *name, const void *d, size_t n) {
+    u16 nl = (u16)strlen(name); bufU16(ar, nl); bufPut(ar, name, nl); bufU32(ar, (u32)n); bufPut(ar, d, n);
+}
+// Builds what to apply from a backup folder on the SD card: its slot `from` and that slot's restore points go
+// into slot `to`, whose own restore points are removed (shared.dat is left alone, so no achievements are lost).
+static bool buildFromSdBackup(const Buf *snap, const Buf *cur, const char *when, int from, int to, Buf *out) {
     Entry *se, *ce; int sn = archiveParse(snap->p, snap->len, &se); if (sn < 0) return false;
     int cn = archiveParse(cur->p, cur->len, &ce); if (cn < 0) { free(se); return false; }
-    bool slots[5] = {0}; u32 count = 0;
-    for (int i = 0; i < sn; i++) { int k = slotOfName(se[i].name); if (k) slots[k] = true; }
+    char userFrom[24], userTo[24], rpFrom[32], rpTo[32]; bool found = false; u32 count = 0;
+    snprintf(userFrom, sizeof userFrom, "user%d.dat", from); snprintf(userTo, sizeof userTo, "user%d.dat", to);
+    snprintf(rpFrom, sizeof rpFrom, "Restore_Points%d/", from); snprintf(rpTo, sizeof rpTo, "Restore_Points%d/", to);
+    size_t rl = strlen(rpFrom);
     out->len = 0; bufU32(out, 0);
     for (int i = 0; i < sn; i++) {
-        int rp = 0; bool take = slotOfName(se[i].name) || (sscanf(se[i].name, "Restore_Points%d/", &rp) == 1 && rp >= 1 && rp <= 4 && slots[rp]);
-        if (!take) continue;
-        u16 nl = strlen(se[i].name); bufU16(out, nl); bufPut(out, se[i].name, nl); bufU32(out, se[i].size); bufPut(out, se[i].data, se[i].size); count++;
+        if (!strcmp(se[i].name, userFrom)) {
+            if (from == to) putEntry(out, userTo, se[i].data, se[i].size);
+            else { size_t nl; u8 *d = withProfileId(se[i].data, se[i].size, to, &nl); putEntry(out, userTo, d, nl); free(d); }
+            found = true; count++;
+        } else if (!strncmp(se[i].name, rpFrom, rl)) {
+            char nm[300]; snprintf(nm, sizeof nm, "%s%s", rpTo, se[i].name + rl);
+            putEntry(out, nm, se[i].data, se[i].size); count++;
+        }
     }
     Buf del = {0};
     for (int i = 0; i < cn; i++) {
-        int rp = 0; if (sscanf(ce[i].name, "Restore_Points%d/", &rp) != 1 || rp < 1 || rp > 4 || !slots[rp]) continue;
-        bool keep = false; for (int j = 0; j < sn && !keep; j++) keep = !strcmp(se[j].name, ce[i].name);
+        if (strncmp(ce[i].name, rpTo, rl)) continue;
+        bool keep = false;
+        for (int j = 0; j < sn && !keep; j++) keep = !strncmp(se[j].name, rpFrom, rl) && !strcmp(se[j].name + rl, ce[i].name + rl);
         if (!keep) { if (del.len) bufPut(&del, "\n", 1); bufPut(&del, ce[i].name, strlen(ce[i].name)); }
     }
-    if (del.len) { bufU16(out, 10); bufPut(out, "__delete__", 10); bufU32(out, del.len); bufPut(out, del.p, del.len); count++; }
-    char msg[200]; int ml = snprintf(msg, sizeof msg, "Restored the Switch backup from %s.", when);
-    bufU16(out, 11); bufPut(out, "__message__", 11); bufU32(out, ml); bufPut(out, msg, ml); count++;
+    if (del.len) { putEntry(out, "__delete__", del.p, del.len); count++; }
+    char msg[200]; int ml = snprintf(msg, sizeof msg, "Put the Switch backup from %s into slot %d.", when, to);
+    putEntry(out, "__message__", msg, ml); count++;
     memcpy(out->p, &count, 4);
     bufFree(&del); free(se); free(ce);
-    return slots[1] || slots[2] || slots[3] || slots[4];
+    return found;
 }
 
 typedef enum { SRC_PC, SRC_PC_BACKUP, SRC_SD_BACKUP } Source;
-// Replaces this Switch's save: from the PC's save, a PC backup (id), or an SD backup folder (path).
-static void receive(Source src, const char *ref, const char *when) {
-    if (silksongRunning()) { setStatus(true, "Close Silksong on the Switch first (Home, then X), then try again."); return; }
+// Copies slot `from` of the PC's save, of a PC backup (id) or of an SD backup folder (path) into this Switch's slot `to`.
+static void receive(Source src, const char *ref, const char *when, int from, int to) {
+    if (gameRunning()) { setStatus(true, "Close %s on the Switch first (Home, then X), then try again.", GAME->name); return; }
     overlay("RECEIVING", "Backing up the Switch save to the SD card...", false);
     Buf ar = {0}, r = {0}, snap = {0};
     Entry *e = NULL; int n = -1;
@@ -711,14 +827,14 @@ static void receive(Source src, const char *ref, const char *when) {
         setStatus(true, "Could not back up the Switch save to the SD card. Nothing was changed."); goto done;
     }
     if (src == SRC_SD_BACKUP) {
-        if (!buildFromSdBackup(&snap, &ar, when, &r)) { setStatus(true, "That backup has no save slots. Nothing was changed."); goto done; }
+        if (!buildFromSdBackup(&snap, &ar, when, from, to, &r)) { setStatus(true, "That backup has no save in slot %d. Nothing was changed.", from); goto done; }
     } else {
         overlay("RECEIVING", src == SRC_PC ? "Asking the PC for its save..." : "Asking the PC for that backup...", false);
         u32 st = 1; bool ok;
-        if (src == SRC_PC) ok = request(CMD_PULL, ar.p, ar.len, &st, &r);
+        if (src == SRC_PC) ok = request(CMD_PULL, from, to, ar.p, ar.len, &st, &r);
         else {
             Buf pl = {0}; u16 il = strlen(ref); bufU16(&pl, il); bufPut(&pl, ref, il); bufPut(&pl, ar.p, ar.len);
-            ok = request(CMD_PULL_BACKUP, pl.p, pl.len, &st, &r); bufFree(&pl);
+            ok = request(CMD_PULL_BACKUP, from, to, pl.p, pl.len, &st, &r); bufFree(&pl);
         }
         if (!ok) { setStatus(true, "Lost the connection to the PC. Nothing was changed."); goto done; }
         if (st != 0) { setStatus(true, "The PC refused: %s", (char *)r.p); goto done; }
@@ -739,20 +855,23 @@ done:
     unmountSave(); bufFree(&ar); bufFree(&r); bufFree(&snap);
     readSwitchSummary();
 }
-static void doPull(void) { receive(SRC_PC, NULL, NULL); }
 
 // ================================================================ backups screen
-typedef struct { bool onPc, pcSave; char id[256], when[24], label[128], who[40]; Slot slots[5]; } Snap;   // label = what this copy is; who = profile (several users only)
+// One row per saved slot (a backup holding two slots shows as two rows). slot = the row's slot in slots[].
+typedef struct { bool onPc, pcSave; int slot; char id[256], when[24], label[128], who[40]; Slot slots[5]; } Snap;   // label = what this copy is; who = profile (several users only)
 static Snap *g_snaps = NULL; static int g_snapCount = 0, g_snapCap = 0;
-static int cmpSnap(const void *a, const void *b) { return strcmp(((const Snap *)b)->when, ((const Snap *)a)->when); }  // newest first
+static int cmpSnap(const void *a, const void *b) {   // newest first, then by slot
+    const Snap *x = a, *y = b; int c = strcmp(y->when, x->when);
+    return c ? c : x->onPc != y->onPc ? (int)x->onPc - (int)y->onPc : x->slot - y->slot;
+}
 static Snap *addSnap(void) {
     if (g_snapCount == g_snapCap) { g_snapCap = g_snapCap ? g_snapCap * 2 : 32; g_snaps = realloc(g_snaps, g_snapCap * sizeof(Snap)); }
     Snap *s = &g_snaps[g_snapCount++]; memset(s, 0, sizeof *s); return s;
 }
-static int sdBackupFolders(char names[][256], int max) {
-    DIR *d = opendir(BACKUP_ROOT); if (!d) return 0;
+static int sdBackupFolders(char names[][256], int max) {   // the current game's backup folders
+    DIR *d = opendir(GAME->backups); if (!d) return 0;
     int n = 0; struct dirent *de;
-    while ((de = readdir(d)) && n < max) if (de->d_name[0] != '.') snprintf(names[n++], 256, "%s", de->d_name);
+    while ((de = readdir(d)) && n < max) if (isBackupName(de->d_name)) snprintf(names[n++], 256, "%s", de->d_name);
     closedir(d); return n;
 }
 static bool g_pcListOk = false;
@@ -760,9 +879,9 @@ static void loadSnaps(void) {
     g_snapCount = 0;
     static char names[256][256]; int n = sdBackupFolders(names, 256);
     for (int i = 0; i < n; i++) {   // "YYYY-MM-DD_HH-MM-SS <nick> <what>"
-        const char *nm = names[i]; if (strlen(nm) < 21 || nm[10] != '_') continue;
+        const char *nm = names[i];
         Snap *s = addSnap(); s->onPc = false; s->pcSave = false;
-        snprintf(s->id, sizeof s->id, "%s/%s", BACKUP_ROOT, nm);
+        snprintf(s->id, sizeof s->id, "%s/%s", GAME->backups, nm);
         snprintf(s->when, sizeof s->when, "%.10s %.2s:%.2s", nm, nm + 11, nm + 14);
         const char *tag = nm + 20, *what = tag;   // "<nick> <what>"
         static const char *const kinds[][2] = { { "before PC import", "Taken just before the PC's save replaced it" },
@@ -783,7 +902,7 @@ static void loadSnaps(void) {
     }
     g_pcListOk = false;
     Buf r = {0}; u32 st = 1;
-    if (g_havePc && request(CMD_LIST_BACKUPS, NULL, 0, &st, &r) && st == 0) {
+    if (g_havePc && request(CMD_LIST_BACKUPS, 0, 0, NULL, 0, &st, &r) && st == 0) {
         g_pcListOk = true;
         char *sp = NULL;
         for (char *ln = strtok_r((char *)r.p, "\n", &sp); ln; ln = strtok_r(NULL, "\n", &sp)) {
@@ -807,6 +926,17 @@ static void loadSnaps(void) {
         }
     }
     bufFree(&r);
+    // one row per saved slot: the first slot stays in its entry, every further slot gets a copy of it
+    int n0 = g_snapCount;
+    for (int i = 0; i < n0; i++)
+        for (int k = 1; k <= 4; k++) {
+            if (!g_snaps[i].slots[k].have) continue;
+            if (!g_snaps[i].slot) g_snaps[i].slot = k;
+            else { Snap *c = addSnap(); *c = g_snaps[i]; c->slot = k; }
+        }
+    int keep = 0;
+    for (int i = 0; i < g_snapCount; i++) if (g_snaps[i].slot) g_snaps[keep++] = g_snaps[i];
+    g_snapCount = keep;
     qsort(g_snaps, g_snapCount, sizeof(Snap), cmpSnap);
 }
 
@@ -814,43 +944,40 @@ static void loadSnaps(void) {
 static void drawBackups(int sel, int top) {
     gfxBegin();
     drawLogo(48, 28);
-    drawText(F_TITLE, 178, 40, C_BONE, "BACKUPS");
-    drawText(F_BODY, 182, 104, C_DIM, g_havePc ? (g_pcListOk ? "Put any saved copy back on the Switch or the PC. Whatever it replaces is backed up first."
+    drawText(F_TITLE, 178, 40, C_PAGE, "BACKUPS");
+    drawText(F_BODY, 182, 104, C_PAGE_DIM, g_havePc ? (g_pcListOk ? "Put any saved copy into a slot you pick, on the Switch or the PC."
                                                               : "Saved copies on this Switch. (Could not get the PC's list.)")
                                                : "Saved copies on this Switch. Connect to the PC to see its backups too.");
-    fillRect(56, 160, SCR_W - 112, 1, COL(196, 40, 58, 160)); fillCircle(SCR_W / 2, 160.5f, 4, C_CRIMSON);
-    if (g_snapCount == 0) drawText(F_BODY, 80, 200, C_DIM, "No backups yet. One is made automatically before every sync.");
+    fillRect(56, 160, SCR_W - 112, 1, C_PAGE_LINE); fillCircle(SCR_W / 2, 160.5f, 4, C_PAGE);
+    if (g_snapCount == 0) drawText(F_BODY, 80, 200, C_PAGE_DIM, "No backups yet. One is made automatically before every sync.");
     else {
         char pos[32]; snprintf(pos, sizeof pos, "%d of %d", sel + 1, g_snapCount);
-        drawText(F_SMALL, SCR_W - 56 - textWidth(F_SMALL, pos), 58, C_DIM, pos);
+        drawText(F_SMALL, SCR_W - 56 - textWidth(F_SMALL, pos), 58, C_PAGE_DIM, pos);
     }
     for (int i = top; i < g_snapCount && i < top + ROWS; i++) {
         Snap *s = &g_snaps[i]; int y = 176 + (i - top) * 77, x = 56, w = SCR_W - 112;
         bool on = i == sel;
-        fillRound(x, y, w, 70, 14, on ? COL(70, 18, 28, 235) : COL(16, 6, 9, 190));
-        if (on) strokeRound(x, y, w, 70, 14, COL(196, 40, 58, 230));
+        fillRound(x, y, w, 70, 14, on ? C_ROW_SEL : C_PANEL(190));
+        if (on) strokeRound(x, y, w, 70, 14, C_ACC(230));
         // where it came from
         const char *chip = s->pcSave ? "PC SAVE" : "SWITCH SAVE"; int cw = textWidth(F_SMALL, chip);
-        fillRound(x + 20, y + 21, cw + 24, 28, 14, s->pcSave ? C_CRIMSON : COL(90, 80, 70, 255));
-        drawText(F_SMALL, x + 32, y + 22, C_BONE, chip);
+        fillRound(x + 20, y + 21, cw + 24, 28, 14, s->pcSave ? C_ACCENT : C_CHIP);
+        drawText(F_SMALL, x + 32, y + 22, C_ON_ACC, chip);
         // when + where, and what this copy is
-        int sl = 1; while (sl < 4 && !s->slots[sl].have) sl++;
+        int sl = s->slot;
         Slot *b = &s->slots[sl];
         char head[140]; snprintf(head, sizeof head, "%s%s%s%s%s", s->when, b->area[0] ? "  \xC2\xB7  " : "", b->area, s->who[0] ? "  \xC2\xB7  " : "", s->who);
-        drawText(F_BOLD, x + 190, y + 8, C_BONE, head);
+        drawText(F_BOLD, x + 190, y + 8, C_TEXT, head);
         int statW = drawStats(x + 190, y + 40, b, true);
         // progress, and how it compares with the saves now
-        int more = 0; for (int k = sl + 1; k <= 4; k++) more += s->slots[k].have;
         char pt[32]; fmtPlay(b->hours, pt, sizeof pt);
-        char sum[96]; snprintf(sum, sizeof sum, "Slot %d:  %.0f%%  \xC2\xB7  %s%s", sl, b->pct, pt, more ? "  (+ more slots)" : "");
-        drawText(F_BODY, x + w - 24 - textWidth(F_BODY, sum), y + 6, C_BONE, sum);
-        char cmp[160]; bool newer;
-        const Slot *csw = g_sw[sl].have ? &g_sw[sl] : NULL, *cpc = g_havePc && g_pcSlots[sl].have ? &g_pcSlots[sl] : NULL;
-        compareText(b, csw, cpc, cmp, sizeof cmp, &newer, false);
-        if (190 + statW + 40 + textWidth(F_SMALL, cmp) > w - 24) compareText(b, csw, cpc, cmp, sizeof cmp, &newer, true);
-        drawText(F_SMALL, x + w - 24 - textWidth(F_SMALL, cmp), y + 40, newer ? COL(150, 225, 160, 255) : C_DIM, cmp);
+        char sum[96]; snprintf(sum, sizeof sum, "Slot %d:  %.0f%%  \xC2\xB7  %s", sl, b->pct, pt);
+        drawText(F_BODY, x + w - 24 - textWidth(F_BODY, sum), y + 6, C_TEXT, sum);
+        char cmp[160]; bool gone; (void)statW;
+        whereText(b, g_sw, g_havePc ? g_pcSlots : NULL, cmp, sizeof cmp, &gone);
+        drawText(F_SMALL, x + w - 24 - textWidth(F_SMALL, cmp), y + 40, gone ? C_GOOD : C_DIM, cmp);
     }
-    if (top > 0) drawText(F_SMALL, SCR_W / 2 - 6, 162, C_DIM, "\xE2\x80\xA6");
+    if (top > 0) drawText(F_SMALL, SCR_W / 2 - 6, 162, C_PAGE_DIM, "\xE2\x80\xA6");
     const char *l[4], *t[4]; int n = 0;
     if (g_snapCount) { l[n] = "A"; t[n++] = "Put on Switch"; l[n] = "Y"; t[n++] = "Put on PC"; }
     l[n] = "X"; t[n++] = "Delete Switch backups";
@@ -862,12 +989,12 @@ static void clearSdBackups(void) {
     static char names[256][256]; int n = sdBackupFolders(names, 256);
     if (n == 0) { overlay("NOTHING TO DELETE", "There are no backups on this Switch.\n\nPress A to continue.", false); waitButtons(HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus); return; }
     char body[400];
-    snprintf(body, sizeof body, "This permanently deletes all %d backup folder(s) in sd:/switch/SilkSync/backups, including the copies made before each sync. "
-             "There is no recycle bin on the Switch, so this can't be undone.\nThe PC's backups are not touched.", n);
+    snprintf(body, sizeof body, "This permanently deletes all %d %s backup folder(s) in sd:%s, including the copies made before each sync. "
+             "There is no recycle bin on the Switch, so this can't be undone.\nThe PC's backups are not touched.", n, GAME->name, GAME->backups + 5);
     overlay("DELETE ALL SWITCH BACKUPS?", body, true);
     if (!(waitButtons(HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus) & HidNpadButton_A)) return;
     overlay("DELETING", "Deleting the Switch backups...", false);
-    for (int i = 0; i < n; i++) { char p[600]; snprintf(p, sizeof p, "%s/%.255s", BACKUP_ROOT, names[i]); removeTree(p); }
+    for (int i = 0; i < n; i++) { char p[600]; snprintf(p, sizeof p, "%s/%.255s", GAME->backups, names[i]); removeTree(p); }
     int left = sdBackupFolders(names, 256);
     snprintf(body, sizeof body, left ? "%d backup folder(s) could not be deleted." : "Deleted %d Switch backup folder(s).\n\nPress A to continue.", left ? left : n);
     overlay(left ? "SOME BACKUPS ARE LEFT" : "BACKUPS DELETED", body, false);
@@ -877,23 +1004,25 @@ static void clearSdBackups(void) {
 // Returns true when something was restored (the main screen then shows the result).
 static bool restoreSnap(const Snap *s, bool toSwitch) {
     if (!toSwitch || s->onPc) {
-        if (!g_havePc || !refreshPc()) { setStatus(true, "The PC is not answering. Open SilkSync on the PC, then try again."); return true; }
+        if (!g_havePc || !refreshPc()) { setStatus(true, "The PC is not answering. Open CherrySync on the PC, then try again."); return true; }
     }
-    char body[900]; confirmText(body, sizeof body, s->slots, "backup", toSwitch ? g_sw : g_pcSlots, toSwitch ? "Switch" : "PC");
-    overlay(toSwitch ? "PUT THIS BACKUP ON THE SWITCH?" : "PUT THIS BACKUP ON THE PC?", body, true);
+    const Slot *src = &s->slots[s->slot], *to = toSwitch ? g_sw : g_pcSlots; const char *dName = toSwitch ? "Switch" : "PC";
+    int dst = pickDest(src, to, dName); if (!dst) return false;
+    char body[900]; const char *title = confirmText(body, sizeof body, src, "This backup", &to[dst], dst, dName);
+    overlay(title, body, true);
     if (!(waitButtons(HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus) & HidNpadButton_A)) return false;
-    if (toSwitch) { receive(s->onPc ? SRC_PC_BACKUP : SRC_SD_BACKUP, s->id, s->when); return true; }
+    if (toSwitch) { receive(s->onPc ? SRC_PC_BACKUP : SRC_SD_BACKUP, s->id, s->when, s->slot, dst); return true; }
     Buf r = {0}; u32 st = 1; bool ok;
     if (s->onPc) {
-        overlay("RESTORING", "Asking the PC to restore that backup...", false);
-        ok = request(CMD_RESTORE_PC, (const u8 *)s->id, strlen(s->id), &st, &r);
+        overlay("RESTORING", "Asking the PC to put that backup into the slot...", false);
+        ok = request(CMD_RESTORE_PC, s->slot, dst, (const u8 *)s->id, strlen(s->id), &st, &r);
     } else {
         overlay("RESTORING", "Sending the backup to the PC. Steam may take a few seconds...", false);
         Buf ar = {0};
         if (!packFolder(s->id, &ar)) { setStatus(true, "Could not read that backup."); return true; }
-        ok = request(CMD_PUSH, ar.p, ar.len, &st, &r); bufFree(&ar);
+        ok = request(CMD_PUSH, s->slot, dst, ar.p, ar.len, &st, &r); bufFree(&ar);
     }
-    if (!ok) setStatus(true, "Lost the connection to the PC. Check the SilkSync window on the PC.");
+    if (!ok) setStatus(true, "Lost the connection to the PC. Check the CherrySync window on the PC.");
     else setStatus(st != 0, "%s%s", st == 0 ? "" : "The PC refused: ", (char *)r.p);
     bufFree(&r);
     return true;
@@ -928,7 +1057,7 @@ int main(int argc, char **argv) {
     bool gfxOk = gfxInit();
     if (gfxOk) loadAreas();
     if (!gfxOk) {
-        consoleInit(NULL); printf("SilkSync: could not load its graphics (romfs). Press + to exit.\n"); consoleUpdate(NULL);
+        consoleInit(NULL); printf("CherrySync: could not load its graphics (romfs). Press + to exit.\n"); consoleUpdate(NULL);
         while (appletMainLoop()) { padUpdate(&pad); if (padGetButtonsDown(&pad) & HidNpadButton_Plus) break; svcSleepThread(16000000); }
         consoleExit(NULL); return 0;
     }
@@ -936,49 +1065,72 @@ int main(int argc, char **argv) {
     pmdmntInitialize(); pminfoInitialize();
     socketInitializeDefault();
     nifmInitialize(NifmServiceType_User);
-    mkdir("sdmc:/switch/SilkSync", 0777); mkdir(BACKUP_ROOT, 0777);
-    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/silksync", 0777);
+    mkdir("sdmc:/switch/CherrySync", 0777);
+    {   // carried over from when this app was called SilkSync: its backups and the PC's address; then the old app is removed
+        struct stat st;
+        if (stat("sdmc:/switch/CherrySync/backups", &st) != 0) rename("sdmc:/switch/SilkSync/backups", "sdmc:/switch/CherrySync/backups");
+        mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/cherrysync", 0777);
+        if (stat(CONFIG_PATH, &st) != 0) rename("sdmc:/config/silksync/pc.txt", CONFIG_PATH);
+        rmdir("sdmc:/config/silksync");
+        if (stat("sdmc:/switch/SilkSync/backups", &st) != 0) { remove("sdmc:/switch/SilkSync/SilkSync.nro"); rmdir("sdmc:/switch/SilkSync"); }   // only once its backups are safely moved
+    }
+    for (int gi = 0; gi < GAME_COUNT; gi++) mkdir(GAMES[gi].backups, 0777);   // Silksong's (the top folder) comes first
+    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/cherrysync", 0777);
 
-    findUsers();
+    // which games have a save here; start on the first one that does
+    int first = -1;
+    for (int gi = 0; gi < GAME_COUNT; gi++) { g_game = gi; findUsers(); g_gameHas[gi] = g_userCount > 0; if (g_gameHas[gi] && first < 0) first = gi; }
+    g_game = first < 0 ? 0 : first; findUsers();
     if (g_userCount == 0) {
         netInfo();
-        setStatus(true, "No Silksong save found on this console. Play Silksong once, then open SilkSync again.");
+        setStatus(true, "No Hollow Knight or Silksong save found on this console. Play one of them once, then open CherrySync again.");
     } else {
         readSwitchSummary();
-        overlay("SEARCHING", "Looking for SilkSync on the PC...", false);
-        if (!findPc()) setStatus(true, g_myIp ? "PC not found. Open SilkSync on the PC, then press X. Or press \xE2\x88\x92 to type its address."
+        overlay("SEARCHING", "Looking for CherrySync on the PC...", false);
+        if (!findPc()) setStatus(true, g_myIp ? "PC not found. Open CherrySync on the PC, then press X. Or press \xE2\x88\x92 to type its address."
                                                 : "This Switch is not connected to Wi-Fi.");
     }
     drawScreen(); gfxPresent();
     while (appletMainLoop()) {
-        u64 k = waitButtons(HidNpadButton_A | HidNpadButton_Y | HidNpadButton_X | HidNpadButton_L | HidNpadButton_R |
+        u64 k = waitButtons(HidNpadButton_A | HidNpadButton_Y | HidNpadButton_X | HidNpadButton_L | HidNpadButton_R | HidNpadButton_B |
                             HidNpadButton_Plus | HidNpadButton_Minus);
         if (k & HidNpadButton_Plus) break;
         if (g_userCount == 0) continue;
         g_status[0] = 0;
         if ((k & HidNpadButton_R) && g_userCount > 1) { g_user = (g_user + 1) % g_userCount; readSwitchSummary(); }
+        if ((k & HidNpadButton_B) && otherGame() >= 0) {   // the other game: its users, its save, and the PC's slots for it
+            g_game = otherGame(); findUsers(); readSwitchSummary();
+            memset(g_pcSlots, 0, sizeof g_pcSlots); g_pcWarn[0] = 0;
+            if (g_havePc && !helloAt(g_pc, 3000)) { g_havePc = false; setStatus(true, "The PC stopped answering. Press X to search again."); }
+        }
         if (k & HidNpadButton_L) { backupsScreen(); if (g_havePc) helloAt(g_pc, 3000); }
         if (k & HidNpadButton_X) {
-            overlay("SEARCHING", "Looking for SilkSync on the PC...", false);
+            overlay("SEARCHING", "Looking for CherrySync on the PC...", false);
             readSwitchSummary();
-            if (!refreshPc()) setStatus(true, "PC not found. Open SilkSync on the PC, then press X. Or press \xE2\x88\x92 to type its address.");
+            if (!refreshPc()) setStatus(true, "PC not found. Open CherrySync on the PC, then press X. Or press \xE2\x88\x92 to type its address.");
         }
         if (k & HidNpadButton_Minus) askPcIp();
         if (k & (HidNpadButton_A | HidNpadButton_Y)) {
             bool push = k & HidNpadButton_A;
-            if (!g_havePc) setStatus(true, "No PC connected. Open SilkSync on the PC, then press X.");
+            if (!g_havePc) setStatus(true, "No PC connected. Open CherrySync on the PC, then press X.");
             else if (!refreshPc()) setStatus(true, "The PC stopped answering. Press X to search again.");
             else if (push && !g_swRead) setStatus(true, "Could not read the Switch save.");
             else {
                 bool any = false; for (int s = 1; s <= 4; s++) any |= (push ? g_sw : g_pcSlots)[s].have;
                 if (!any) setStatus(true, push ? "The Switch has no save slots to send." : "The PC has no save slots to send.");
-                else {
-                    char body[900];
-                    confirmText(body, sizeof body, push ? g_sw : g_pcSlots, push ? "Switch" : "PC", push ? g_pcSlots : g_sw, push ? "PC" : "Switch");
-                    overlay(push ? "REPLACE THE PC SAVE?" : "REPLACE THE SWITCH SAVE?", body, true);
-                    if (waitButtons(HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus) & HidNpadButton_A) {
-                        if (push) doPush(); else doPull();
-                        if (g_havePc) helloAt(g_pc, 3000);
+                else {   // which save, into which slot, then one last question
+                    const Slot *from = push ? g_sw : g_pcSlots, *to = push ? g_pcSlots : g_sw;
+                    const char *sName = push ? "Switch" : "PC", *dName = push ? "PC" : "Switch";
+                    int src = pickSource(from, push ? "SWITCH" : "PC");
+                    int dst = src ? pickDest(&from[src], to, dName) : 0;
+                    if (dst) {
+                        char body[900], what[48]; snprintf(what, sizeof what, "The %s's slot %d", sName, src);
+                        const char *title = confirmText(body, sizeof body, &from[src], what, &to[dst], dst, dName);
+                        overlay(title, body, true);
+                        if (waitButtons(HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus) & HidNpadButton_A) {
+                            if (push) doPush(src, dst); else receive(SRC_PC, NULL, NULL, src, dst);
+                            if (g_havePc) helloAt(g_pc, 3000);
+                        }
                     }
                 }
             }
