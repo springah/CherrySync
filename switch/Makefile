@@ -20,7 +20,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 # NO_ICON: if set to anything, do not use icon.
 # NO_NACP: if set to anything, no .nacp file is generated.
 APP_TITLE	:=	CherrySync
-APP_AUTHOR	:=	notrealryan
+APP_AUTHOR	:=	springah
 APP_VERSION	:=	1.0.0
 # ICON is the filename of the icon (.jpg), relative to the project folder.
 #   If not set, it attempts to use one of the following (in this order):

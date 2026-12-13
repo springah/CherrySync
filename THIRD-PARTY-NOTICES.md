@@ -1,6 +1,6 @@
 # Third-party notices
 
-CherrySync is built on [SilkSync](https://github.com/notrealryan/SilkSync) by notrealryan (MIT License, see `LICENSE`).
+CherrySync is by springah, based on [SilkSync](https://github.com/notrealryan/SilkSync) by notrealryan (MIT License, see `LICENSE`).
 
 CherrySync includes or builds on the following. Thank you to their authors.
 

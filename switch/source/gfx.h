@@ -51,7 +51,7 @@ void drawLogo(int x, int y);       // the cherry, 112x112
 #define WORD_W 520
 #define WORD_H 100
 void drawWordmark(int x, int y);   // "cherry sync!" with the cherry, WORD_W x WORD_H
-typedef enum { ICO_MASK, ICO_ROSARY, ICO_SHARD, ICO_COUNT } IconId;
+typedef enum { ICO_MASK, ICO_ROSARY, ICO_SHARD, ICO_GEO, ICO_ESSENCE, ICO_COUNT } IconId;   // rosary + shard: Silksong; geo + essence: Hollow Knight
 #define ICO_SIZE 24
 void drawIcon(IconId id, int x, int y);   // 24x24 stat icon
 int  textWidth(FontId f, const char *s);

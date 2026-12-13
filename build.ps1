@@ -28,7 +28,7 @@ Invoke-Step "PC app" {
     Push-Location "$root\pc"
     try {
         & $fw32 -nologo -target:winexe -platform:x86 -optimize -out:CherrySync.exe -win32icon:CherrySync.ico `
-            -resource:wordmark.png,wordmark.png -resource:bg.png,bg.png -resource:ico_mask.png,ico_mask.png -resource:ico_rosary.png,ico_rosary.png -resource:ico_shard.png,ico_shard.png "-resource:$root\art\areas.txt,areas.txt" "-resource:$root\art\areas_hk.txt,areas_hk.txt" `
+            -resource:wordmark.png,wordmark.png -resource:bg.png,bg.png -resource:ico_mask.png,ico_mask.png -resource:ico_rosary.png,ico_rosary.png -resource:ico_shard.png,ico_shard.png -resource:ico_geo.png,ico_geo.png -resource:ico_essence.png,ico_essence.png "-resource:$root\art\areas.txt,areas.txt" "-resource:$root\art\areas_hk.txt,areas_hk.txt" `
             "-resource:$root\assets\fonts\NotoSans-SemiBold.ttf,NotoSans-SemiBold.ttf" `
             -r:SAM.API.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Core.dll -r:Microsoft.VisualBasic.dll CherrySync.cs
     } finally { Pop-Location }

@@ -208,66 +208,52 @@ static class Art {
         for (int i = 0; i < raw.Length; i += 4) { byte t = raw[i]; raw[i] = raw[i + 2]; raw[i + 2] = t; }  // BGRA -> RGBA
         return raw;
     }
-    // Small stat icons (original drawings): "mask", "rosary", "shard". Drawn at 4x and scaled down for clean edges.
+    // Small stat icons (original drawings) in the app's own style: flat cherry red with cream details and slightly
+    // lumpy, hand-cut outlines, like the cherry in the logo. "mask" = health in both games; "rosary" and "shard" are
+    // Silksong's currency and shell shards; "geo" and "essence" are Hollow Knight's. Drawn at 4x and scaled down.
+    public static readonly string[] StatKinds = { "mask", "rosary", "shard", "geo", "essence" };
+    static GraphicsPath Blob(params float[] xy) {   // a closed, softly rounded outline through the given points
+        var pts = new PointF[xy.Length / 2]; for (int i = 0; i < pts.Length; i++) pts[i] = new PointF(xy[2 * i], xy[2 * i + 1]);
+        var p = new GraphicsPath(); p.AddClosedCurve(pts, 0.35f); return p;
+    }
     static Bitmap StatIcon(string kind, int size) {
         int S = size * 4; var big = new Bitmap(S, S, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(big)) {
-            g.Clear(Color.Transparent); g.SmoothingMode = SmoothingMode.AntiAlias; g.ScaleTransform(S / 100f, S / 100f);
-            var bone = Color.FromArgb(240, 232, 214); var outline = new Pen(Color.FromArgb(200, 20, 8, 12), 5) { LineJoin = LineJoin.Round };
-            var ink = Color.FromArgb(255, 22, 12, 16);
-            if (kind == "mask") {   // pointed, ornamented white mask with slanted eyes
-                var gp = new GraphicsPath();
-                gp.AddBezier(50, 3, 64, 16, 83, 30, 82, 54); gp.AddBezier(82, 54, 81, 76, 63, 89, 50, 97);
-                gp.AddBezier(50, 97, 37, 89, 19, 76, 18, 54); gp.AddBezier(18, 54, 17, 30, 36, 16, 50, 3); gp.CloseFigure();
-                using (var lg = new LinearGradientBrush(new PointF(20, 0), new PointF(80, 100), Color.FromArgb(255, 255, 255), Color.FromArgb(196, 196, 200))) g.FillPath(lg, gp);
-                var orn = new Pen(Color.FromArgb(110, 120, 120, 128), 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLine(orn, 50, 10, 50, 58);                                   // centre ridge
-                for (int i = 0; i < 2; i++) {                                         // chevron ornaments down the brow
-                    float y0 = 22 + i * 14;
-                    g.DrawLines(orn, new[] { new PointF(36 - i * 3, y0 + 10), new PointF(50, y0), new PointF(64 + i * 3, y0 + 10) });
-                }
-                g.DrawBezier(orn, 26, 50, 32, 44, 40, 46, 46, 56); g.DrawBezier(orn, 74, 50, 68, 44, 60, 46, 54, 56);
-                var eye = new SolidBrush(Color.FromArgb(255, 30, 28, 34)); var rim = new Pen(Color.FromArgb(255, 150, 150, 156), 2.5f);
+            g.Clear(Color.Transparent); g.SmoothingMode = SmoothingMode.AntiAlias; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.ScaleTransform(S / 100f, S / 100f);
+            var red = new SolidBrush(Cherry); var cream = new SolidBrush(Color.FromArgb(255, 250, 238));
+            var soft = new Pen(Cherry, 8) { LineJoin = LineJoin.Round };   // rounds off the corners of the angular shapes
+            if (kind == "mask") {   // a round-browed mask tapering to the chin, with two slanted eyes
+                using (var p = Blob(50, 4, 80, 12, 93, 40, 82, 72, 50, 97, 18, 72, 7, 40, 20, 12)) g.FillPath(red, p);
                 foreach (var side in new[] { -1, 1 }) {
-                    var st = g.Save(); g.TranslateTransform(50 + side * 13, 66); g.RotateTransform(side * 22);
-                    g.FillEllipse(eye, -10, -8.5f, 20, 17); g.DrawEllipse(rim, -10, -8.5f, 20, 17); g.Restore(st);
+                    var st = g.Save(); g.TranslateTransform(50 + side * 19, 54); g.RotateTransform(side * 12);
+                    g.FillEllipse(cream, -11, -16, 22, 32); g.Restore(st);
                 }
-                g.DrawPath(new Pen(ink, 5) { LineJoin = LineJoin.Round }, gp);
-            } else if (kind == "rosary") {   // copper disc with a band of dark beads
-                var disc = new GraphicsPath(); disc.AddEllipse(6, 6, 88, 88);
-                using (var rg = new PathGradientBrush(disc) { CenterPoint = new PointF(36, 30), CenterColor = Color.FromArgb(232, 170, 150), SurroundColors = new[] { Color.FromArgb(120, 66, 62) } }) g.FillPath(rg, disc);
-                var st = g.Save(); g.SetClip(disc);
-                var band = new SolidBrush(Color.FromArgb(255, 44, 26, 44));
-                g.FillRectangle(band, 0, 42, 100, 18);
-                for (int i = 0; i < 4; i++) {
-                    float cx = 22 + i * 19;
-                    g.FillEllipse(band, cx - 10, 37, 20, 28);                                         // bead
-                    g.FillEllipse(new SolidBrush(Color.FromArgb(255, 96, 70, 96)), cx - 5, 43, 10, 10); // its sheen
-                    g.FillEllipse(band, cx - 3, 46, 6, 6);
-                    g.FillPolygon(band, new[] { new PointF(cx - 6, 62), new PointF(cx, 72), new PointF(cx + 6, 62) }); // the point below each bead
+            } else if (kind == "rosary") {   // one bead on its string
+                using (var str = new Pen(Cherry, 9) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(str, 50, 6, 50, 94);
+                g.FillEllipse(red, 16, 17, 68, 66);
+                g.FillEllipse(cream, 37, 37, 26, 26);
+            } else if (kind == "geo") {   // a chunky cut stone
+                var pts = new[] { new PointF(50, 9), new PointF(87, 36), new PointF(73, 88), new PointF(27, 88), new PointF(13, 36) };
+                g.FillPolygon(red, pts); g.DrawPolygon(soft, pts);
+                using (var facet = new Pen(Color.FromArgb(255, 250, 238), 6) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawLines(facet, new[] { new PointF(33, 44), new PointF(50, 30), new PointF(67, 44), new PointF(59, 70), new PointF(41, 70), new PointF(33, 44) });
+            } else if (kind == "essence") {   // a wisp: a drop with a curled tip and a bright heart
+                using (var p = new GraphicsPath()) {
+                    p.AddBezier(58, 4, 62, 30, 90, 44, 86, 68); p.AddBezier(86, 68, 82, 92, 54, 100, 36, 92);
+                    p.AddBezier(36, 92, 12, 82, 10, 56, 26, 38); p.AddBezier(26, 38, 38, 24, 40, 16, 58, 4); p.CloseFigure();
+                    g.FillPath(red, p);
                 }
-                g.Restore(st);
-                g.FillEllipse(new SolidBrush(Color.FromArgb(70, 255, 235, 220)), 22, 14, 30, 16);       // highlight
-                g.DrawPath(new Pen(ink, 7), disc);
-            } else {   // two jagged shell shards
-                var light = Color.FromArgb(246, 246, 246); var dark = Color.FromArgb(150, 150, 156);
-                var shards = new[] {
-                    new[] { new PointF(4, 62), new PointF(24, 34), new PointF(52, 22), new PointF(64, 36), new PointF(48, 66), new PointF(18, 90) },
-                    new[] { new PointF(48, 76), new PointF(62, 46), new PointF(90, 14), new PointF(96, 38), new PointF(80, 68), new PointF(60, 92) },
-                };
-                foreach (var pts in shards) {
-                    var gp = new GraphicsPath(); gp.AddPolygon(pts);
-                    using (var lg = new LinearGradientBrush(new PointF(0, 20), new PointF(100, 90), light, dark)) g.FillPath(lg, gp);
-                    var facet = new Pen(Color.FromArgb(170, 90, 90, 96), 2.5f);
-                    g.DrawLine(facet, pts[1], pts[4]); g.DrawLine(facet, pts[2], new PointF((pts[4].X + pts[5].X) / 2, (pts[4].Y + pts[5].Y) / 2));
-                    g.DrawLine(new Pen(Color.FromArgb(200, 255, 255, 255), 2.5f), pts[1], pts[2]);   // a bright top edge
-                    g.DrawPath(new Pen(ink, 5) { LineJoin = LineJoin.Round }, gp);
-                }
+                g.FillEllipse(cream, 36, 50, 26, 26);
+            } else {   // "shard": a jagged splinter of shell with one crack
+                var pts = new[] { new PointF(34, 8), new PointF(70, 22), new PointF(88, 58), new PointF(58, 92), new PointF(40, 68), new PointF(14, 44) };
+                g.FillPolygon(red, pts); g.DrawPolygon(soft, pts);
+                using (var crack = new Pen(Color.FromArgb(255, 250, 238), 6) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawLines(crack, new[] { new PointF(42, 28), new PointF(58, 46), new PointF(52, 62), new PointF(62, 76) });
             }
         }
-        var b = new Bitmap(size, size, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(b)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.DrawImage(big, 0, 0, size, size); }
-        big.Dispose(); return b;
+        var small = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.DrawImage(big, 0, 0, size, size); }
+        big.Dispose(); return small;
     }
     static Bitmap LogoBitmap(int size, int bg) {
         var b = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -309,10 +295,10 @@ static class Art {
         using (var b = Background(620, 826)) b.Save(Path.Combine(root, @"pc\bg.png"), ImageFormat.Png);
         using (var b = LogoBitmap(256, 2)) b.Save(Path.Combine(root, @"art\preview_icon.png"), ImageFormat.Png);
         // stat icons: Switch (24 px raw RGBA), PC (32 px PNG, drawn at 16-18 px), and a large preview
-        var kinds = new[] { "mask", "rosary", "shard" };
-        using (var prev = new Bitmap(3 * 140, 240, PixelFormat.Format32bppArgb)) {
+        var kinds = StatKinds;
+        using (var prev = new Bitmap(kinds.Length * 140, 240, PixelFormat.Format32bppArgb)) {
             using (var g = Graphics.FromImage(prev)) {
-                g.Clear(Color.FromArgb(28, 10, 14));
+                g.Clear(Color.FromArgb(255, 250, 238));
                 for (int i = 0; i < kinds.Length; i++) {
                     using (var b = StatIcon(kinds[i], 24)) File.WriteAllBytes(Path.Combine(romfs, "ico_" + kinds[i] + ".rgba"), Rgba(b));
                     using (var b = StatIcon(kinds[i], 32)) b.Save(Path.Combine(root, @"pc\ico_" + kinds[i] + ".png"), ImageFormat.Png);

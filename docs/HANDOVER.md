@@ -17,6 +17,13 @@ This file is the whole handover; delete it once the work is done.
   cherry red page, cream cards with dark ink, Noto Sans SemiBold headings; no threads, motes or watermark. Colours are
   named in one place per program: `switch/source/gfx.h` (the `T_*` / `C_*` block), `Theme` in `pc/CherrySync.cs`, and
   `Cherry` / `Cream` / `Background` in `art/make_art.cs`. Keep the three in step.
+- Stat icons (owner: "redo the stat icons to match the team cherry theme"): flat cherry red with cream details, drawn by
+  `StatIcon` in `art/make_art.cs`. Mask for both games; rosary + shard for Silksong, geo + essence for Hollow Knight
+  (`moneyIcon` / `stat3Icon` in the Switch game table, `MoneyIcon` / `Stat3Icon` in the PC one).
+- Opens on Hollow Knight by default (owner's request): `DEFAULT_GAME` on the Switch; the PC lists Hollow Knight first
+  when it has saves.
+- Author (owner's wording): `springah` in the short fields (Homebrew Menu entry, exe Company); "springah, based on SilkSync
+  by notrealryan" everywhere longer. The original copyright line stays in `LICENSE`.
 - Logo: an original "cherry sync!" mark drawn in code by `art/make_art.cs` (cream hand-lettering and a cherry carrying
   the sync arrows). Red square or disc for the icons (cherry alone under 64 px); a cream wordmark (`wordmark.rgba`,
   `pc/wordmark.png`) is the header of both apps. No borrowed artwork is used; `art/logo_custom.*` (gitignored) can
@@ -50,7 +57,7 @@ This file is the whole handover; delete it once the work is done.
 - Looking at the screens without hardware: `sh switch/preview/preview.sh` (WSL, gcc) compiles the real `main.c` and
   `gfx.c` against `switch/preview/stub/switch.h` and writes BMP pictures of the Switch screens with made-up saves;
   `CherrySync.exe --test-shot out.png [backups]` saves a picture of the PC window. Its look matched a real capture.
-- Still to do: README and QUICKSTART still describe replace-all; Hollow Knight stat icons; PC window subtitle;
+- Still to do:
   a first run of the updated `.nro` (copied to the Switch after the hash change) is owed.
 - The owner's portable copy is `Desktop\CherrySync` (exe, `SAM.API.dll`, `backups`, log, and the matching `.nro` in
   `For the Switch SD card`). Refresh it by hand after a build; never run the app from `release\`.

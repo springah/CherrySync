@@ -9,7 +9,7 @@ Play on the Switch, press a button, keep playing on the PC (and back again). No 
 > **Unofficial fan project.** Not affiliated with or endorsed by Team Cherry, Nintendo or Valve.
 > Hollow Knight and Hollow Knight: Silksong are trademarks of Team Cherry. You need your own copy of the game on both platforms.
 
-CherrySync is a private, renamed and extended version of [SilkSync](https://github.com/notrealryan/SilkSync) by notrealryan.
+By springah, based on [SilkSync](https://github.com/notrealryan/SilkSync) by notrealryan. CherrySync is a private, renamed and extended version of it.
 
 ## What it does
 
@@ -172,4 +172,4 @@ assistant), and tested on a real modded Switch and the Steam version of Hollow K
 
 ## License
 
-[MIT](LICENSE). Copyright (c) 2026 notrealryan (SilkSync) and contributors.
+[MIT](LICENSE). Copyright (c) 2026 springah, based on SilkSync by notrealryan (copyright (c) 2026 notrealryan).

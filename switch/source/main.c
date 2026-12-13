@@ -36,13 +36,14 @@
 
 // The games. id is what the PC app knows the game by; backups is the game's folder on the SD card
 // (Silksong's is the top folder, where its backups always were).
-typedef struct { u8 id; u64 tid; const char *name, *backups, *areasFile, *stat3Key; bool areaFromMapZone; } Game;
+typedef struct { u8 id; u64 tid; const char *name, *backups, *areasFile, *stat3Key; bool areaFromMapZone; IconId moneyIcon, stat3Icon; } Game;
 #define GAME_COUNT 2
 static const Game GAMES[GAME_COUNT] = {
-    { 0, 0x010013C00E930000ULL, "Silksong",      "sdmc:/switch/CherrySync/backups",               "romfs:/areas.txt",    "\"ShellShards\":", false },
-    { 1, 0x0100633007D48000ULL, "Hollow Knight", "sdmc:/switch/CherrySync/backups/Hollow Knight", "romfs:/areas_hk.txt", "\"dreamOrbs\":",   true  },
+    { 0, 0x010013C00E930000ULL, "Silksong",      "sdmc:/switch/CherrySync/backups",               "romfs:/areas.txt",    "\"ShellShards\":", false, ICO_ROSARY, ICO_SHARD   },
+    { 1, 0x0100633007D48000ULL, "Hollow Knight", "sdmc:/switch/CherrySync/backups/Hollow Knight", "romfs:/areas_hk.txt", "\"dreamOrbs\":",   true,  ICO_GEO,    ICO_ESSENCE },
 };
-static int g_game = 0; static bool g_gameHas[GAME_COUNT];   // the game shown; which games have a save on this console
+#define DEFAULT_GAME 1   /* Hollow Knight: the game the app opens on */
+static int g_game = DEFAULT_GAME; static bool g_gameHas[GAME_COUNT];   // the game shown; which games have a save on this console
 #define GAME (&GAMES[g_game])
 
 // ================================================================ byte buffer / archive
@@ -166,9 +167,9 @@ static void whereText(const Slot *b, const Slot *sw, const Slot *pc, char *o, si
     else if (c) snprintf(o, n, "Now in PC slot %d  \xC2\xB7  not on the Switch", c);
     else snprintf(o, n, "Not on the Switch or the PC now");
 }
-// "[mask] 6   [rosary] 40   [shard] 17" on one line; draw=false only measures. Returns the width.
+// "[mask] 6   [currency] 40   [third stat] 17" on one line, with the current game's icons; draw=false only measures. Returns the width.
 static int drawStats(int x, int y, const Slot *b, bool draw) {
-    const int v[3] = { b->masks, b->rosaries, b->shards }; const IconId ic[3] = { ICO_MASK, ICO_ROSARY, ICO_SHARD };
+    const int v[3] = { b->masks, b->rosaries, b->shards }; const IconId ic[3] = { ICO_MASK, GAME->moneyIcon, GAME->stat3Icon };
     int w = 0;
     for (int i = 0; i < 3; i++) {
         char t[16]; snprintf(t, sizeof t, "%d", v[i]);
@@ -1077,10 +1078,10 @@ int main(int argc, char **argv) {
     for (int gi = 0; gi < GAME_COUNT; gi++) mkdir(GAMES[gi].backups, 0777);   // Silksong's (the top folder) comes first
     mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/cherrysync", 0777);
 
-    // which games have a save here; start on the first one that does
+    // which games have a save here; start on Hollow Knight if it has one, else on the first game that does
     int first = -1;
     for (int gi = 0; gi < GAME_COUNT; gi++) { g_game = gi; findUsers(); g_gameHas[gi] = g_userCount > 0; if (g_gameHas[gi] && first < 0) first = gi; }
-    g_game = first < 0 ? 0 : first; findUsers();
+    g_game = g_gameHas[DEFAULT_GAME] || first < 0 ? DEFAULT_GAME : first; findUsers();
     if (g_userCount == 0) {
         netInfo();
         setStatus(true, "No Hollow Knight or Silksong save found on this console. Play one of them once, then open CherrySync again.");

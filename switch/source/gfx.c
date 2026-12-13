@@ -47,7 +47,7 @@ bool gfxInit(void) {
     bgImg = loadFile("romfs:/bg.rgba", &n);   if (bgImg && n != SCR_W * SCR_H * 4) { free(bgImg); bgImg = NULL; }
     logoImg = loadFile("romfs:/logo112.rgba", &n); if (logoImg && n != 112 * 112 * 4) { free(logoImg); logoImg = NULL; }
     wordImg = loadFile("romfs:/wordmark.rgba", &n); if (wordImg && n != WORD_W * WORD_H * 4) { free(wordImg); wordImg = NULL; }
-    static const char *icoFiles[ICO_COUNT] = { "romfs:/ico_mask.rgba", "romfs:/ico_rosary.rgba", "romfs:/ico_shard.rgba" };
+    static const char *icoFiles[ICO_COUNT] = { "romfs:/ico_mask.rgba", "romfs:/ico_rosary.rgba", "romfs:/ico_shard.rgba", "romfs:/ico_geo.rgba", "romfs:/ico_essence.rgba" };
     for (int i = 0; i < ICO_COUNT; i++) { icons[i] = loadFile(icoFiles[i], &n); if (icons[i] && n != ICO_SIZE * ICO_SIZE * 4) { free(icons[i]); icons[i] = NULL; } }
     for (int i = 0; i < F_COUNT; i++) if (!loadFont(&fonts[i], fontFiles[i])) return false;
     framebufferCreate(&fb, nwindowGetDefault(), SCR_W, SCR_H, PIXEL_FORMAT_RGBA_8888, 2);

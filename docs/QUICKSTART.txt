@@ -2,7 +2,7 @@ CherrySync - copy Hollow Knight and Silksong saves between a modded Switch and S
 =========================================================================================
 
 Unofficial fan project, not affiliated with Team Cherry, Nintendo or Valve.
-Built on SilkSync by notrealryan: https://github.com/notrealryan/SilkSync
+By springah, based on SilkSync by notrealryan: https://github.com/notrealryan/SilkSync
 
 INSTALL
   Switch: copy the "switch" folder inside "Switch SD card" to the root of your SD card.

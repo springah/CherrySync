@@ -30,7 +30,9 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("CherrySync")]
 [assembly: System.Reflection.AssemblyProduct("CherrySync")]
-[assembly: System.Reflection.AssemblyDescription("Hollow Knight: Silksong save sync between Switch and PC")]
+[assembly: System.Reflection.AssemblyDescription("Hollow Knight and Silksong save sync between Switch and PC")]
+[assembly: System.Reflection.AssemblyCompany("springah")]
+[assembly: System.Reflection.AssemblyCopyright("springah, based on SilkSync by notrealryan")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
 [assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
 
@@ -44,12 +46,13 @@ class Game {
     public string[] Processes;          // process names of the running game
     public string BackupFolder;         // subfolder of "backups" ("" = backups itself, where Silksong's always were)
     public string AreasRes, Stat3Key;   // area table resource; the third stat shown (shell shards / essence)
+    public string MoneyIcon, Stat3Icon; // the pictures beside the currency and the third stat
     public bool AreaFromMapZone;        // area = the save's mapZone number rather than its respawn scene
     public bool Achievements;           // achievement sync is known to work for this game
     public static readonly Game Silksong = new Game { Id = 0, AppId = 1030300, Name = "Silksong", Short = "silksong", PcFolder = "Hollow Knight Silksong", SteamIdFolder = true,
-        Processes = new[] { "Hollow Knight Silksong" }, BackupFolder = "", AreasRes = "areas.txt", Stat3Key = "\"ShellShards\":", Achievements = true };
+        Processes = new[] { "Hollow Knight Silksong" }, BackupFolder = "", AreasRes = "areas.txt", Stat3Key = "\"ShellShards\":", MoneyIcon = "ico_rosary.png", Stat3Icon = "ico_shard.png", Achievements = true };
     public static readonly Game HollowKnight = new Game { Id = 1, AppId = 367520, Name = "Hollow Knight", Short = "hk", PcFolder = "Hollow Knight", SteamIdFolder = false,
-        Processes = new[] { "hollow_knight", "Hollow Knight" }, BackupFolder = "Hollow Knight", AreasRes = "areas_hk.txt", Stat3Key = "\"dreamOrbs\":", AreaFromMapZone = true, Achievements = true };
+        Processes = new[] { "hollow_knight", "Hollow Knight" }, BackupFolder = "Hollow Knight", AreasRes = "areas_hk.txt", Stat3Key = "\"dreamOrbs\":", MoneyIcon = "ico_geo.png", Stat3Icon = "ico_essence.png", AreaFromMapZone = true, Achievements = true };
     public static readonly Game[] All = { Silksong, HollowKnight };
     public static Game ById(int id) { return All.FirstOrDefault(g => g.Id == id); }
     public static Game ByShort(string s) { return All.FirstOrDefault(g => string.Equals(g.Short, s, StringComparison.OrdinalIgnoreCase)); }
@@ -717,10 +720,12 @@ static class Theme {
         p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
         p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90); p.CloseFigure(); return p;
     }
-    static readonly Image icoMask = Res("ico_mask.png"), icoRosary = Res("ico_rosary.png"), icoShard = Res("ico_shard.png");
-    // "[mask] 6   [rosary] 40   [shard] 17"; returns the x where it ends.
-    public static float DrawStats(Graphics g, Convert2.Info inf, float x, float y) {
-        foreach (var st in new[] { Tuple.Create(icoMask, inf.Masks), Tuple.Create(icoRosary, inf.Rosaries), Tuple.Create(icoShard, inf.Shards) }) {
+    static readonly Dictionary<string, Image> icons = new Dictionary<string, Image>();
+    static Image Icon(string name) { Image i; if (!icons.TryGetValue(name, out i)) icons[name] = i = Res(name); return i; }
+    // "[mask] 6   [currency] 40   [third stat] 17" with the game's own icons; returns the x where it ends.
+    public static float DrawStats(Graphics g, Game game, Convert2.Info inf, float x, float y) {
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        foreach (var st in new[] { Tuple.Create(Icon("ico_mask.png"), inf.Masks), Tuple.Create(Icon(game.MoneyIcon), inf.Rosaries), Tuple.Create(Icon(game.Stat3Icon), inf.Shards) }) {
             if (st.Item1 != null) g.DrawImage(st.Item1, x, y + 1, 17, 17);
             string v = st.Item2.ToString("N0", Convert2.Inv); g.DrawString(v, Small, new SolidBrush(Ink), x + 20, y);
             x += 20 + g.MeasureString(v, Small).Width + 16;
@@ -781,9 +786,9 @@ class MainForm : Form {
     void RefreshSlots() {
         if (!Visible) return;
         try { slots = Game.All.SelectMany(g => Sync.PcSlots(g)).ToList(); } catch { }
-        // the game listed: the one picked with the button, else the one saved most recently
+        // the game listed: the one picked with the button, else Hollow Knight if it has a save here, else whichever does
         var withSaves = slots.OrderByDescending(s => s.Saved).Select(s => s.Game).Distinct().ToList();
-        shown = picked != null && withSaves.Contains(picked) ? picked : withSaves.FirstOrDefault() ?? Game.Silksong;
+        shown = picked != null && withSaves.Contains(picked) ? picked : withSaves.Contains(Game.HollowKnight) ? Game.HollowKnight : withSaves.FirstOrDefault() ?? Game.HollowKnight;
         var other = withSaves.FirstOrDefault(g => g != shown);
         otherGame.Visible = other != null; if (other != null) otherGame.Text = "Show " + other.Name;
         gameRunning = Game.All.FirstOrDefault(Sync.GameRunning); steamRunning = Sync.SteamRunning(); Invalidate();
@@ -829,7 +834,7 @@ class MainForm : Form {
             if (s == null) { g.DrawString("Empty", Theme.Body, new SolidBrush(Color.FromArgb(90, Theme.Ink)), 84, y + 17); continue; }
             g.DrawString(string.Format(Convert2.Inv, "{0:0}%", s.Info.Pct), Theme.Big, bone, 80, y + 5);
             g.DrawString(Convert2.Hm(s.Info.Hours) + " played" + (s.Info.Area != "" ? "   ·   " + s.Info.Area : ""), Theme.Bold, bone, 172, y + 7);
-            float ex = Theme.DrawStats(g, s.Info, 172, y + 30);
+            float ex = Theme.DrawStats(g, s.Game, s.Info, 172, y + 30);
             string meta = "   ·   saved " + s.Saved.ToString("yyyy-MM-dd HH:mm") + "   ·   v" + s.Info.Version;
             if (ex + g.MeasureString(meta, Theme.Small).Width > 576) meta = "   ·   saved " + s.Saved.ToString("yyyy-MM-dd HH:mm");
             g.DrawString(meta, Theme.Small, dim, ex, y + 30);
@@ -924,7 +929,7 @@ class BackupsForm : Form {
         float headW = r.Width - 16 - g.MeasureString(sum, Theme.Body).Width - 132 - 10;
         g.DrawString(b.When + (row.Info.Area != "" ? "   \u00B7   " + row.Info.Area : ""), Theme.Bold, new SolidBrush(Theme.Ink), new RectangleF(r.X + 132, r.Y + 9, headW, 22),
             new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
-        Theme.DrawStats(g, row.Info, r.X + 132, r.Y + 35);
+        Theme.DrawStats(g, row.Snap.Game, row.Info, r.X + 132, r.Y + 35);
     }
     // Where this saved copy is now: the PC slot that holds the same save, if any (the green ones exist only as a backup).
     string Compare(Row row, out bool newer) {
