@@ -1,8 +1,8 @@
 # Handover: CherrySync (formerly SilkSync) and adding Hollow Knight
 
-Status on 2026-12-13: **both apps work on hardware (Hollow Knight, slot-to-slot); the code lives in the private repository
-`springah/CherrySync` (branch `main`). The last build on the Switch (Team Cherry theme, rename carry-over) has not been run yet.**
-This file is the whole handover; delete it once the work is done.
+Status on 2026-12-13: **released as v0.1** in the private repository `springah/CherrySync` (branch `main`, tag `v0.1`,
+zip `CherrySync-0.1.zip` on the release). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
+in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
 ## Owner's rulings on 2026-12-13
 
