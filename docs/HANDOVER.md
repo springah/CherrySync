@@ -1,10 +1,10 @@
 # Handover: CherrySync (formerly SilkSync) and adding Hollow Knight
 
-Status on 2026-12-13: **released as v0.1** in the private repository `springah/CherrySync` (branch `main`, tag `v0.1`,
-zip `CherrySync-0.1.zip` on the release). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
+Status on 2026-12-14: **released as v0.2** in the private repository `springah/CherrySync` (branch `main`, tag `v0.2`,
+zip `CherrySync-0.2.zip` on the release; v0.1 was 2026-12-13). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
-After v0.1 (2026-12-14, on `main`, no new release yet):
+New in v0.2 (2026-12-14):
 
 - **PlayStation buttons in the Switch legend.** Every button hint shows the Switch button as a filled disc and the button in
   the same place on a PlayStation pad as an outline beside it (A = circle, B = cross, X = triangle, Y = square,
