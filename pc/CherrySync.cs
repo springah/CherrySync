@@ -755,7 +755,7 @@ class MainForm : Form {
     List<SlotInfo> slots = new List<SlotInfo>();
     Game shown, picked;                    // the game whose four slots are listed; picked = chosen with the button
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 3000 };
-    readonly CheckBox startup; readonly Button otherGame;
+    readonly Button otherGame;
     public bool AllowClose;
     const int SaveTop = 268, RowH = 56, SaveH = 54 + 4 * RowH + 8, ActTop = SaveTop + SaveH + 16, ActH = 172, RowTop = ActTop + ActH + 18;
 
@@ -763,16 +763,13 @@ class MainForm : Form {
         Text = "CherrySync"; ClientSize = new Size(620, RowTop + 36 + 22); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen; DoubleBuffered = true; BackColor = Theme.Page; Font = Theme.Body;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        // bottom row: three equal buttons from the left edge of the cards, the checkbox ending at their right edge
-        int x = 28; const int rowH = 36;
+        // bottom row: three equal buttons across the width of the cards. (There is no "Start with Windows" box:
+        // see Startup below.)
+        int x = 28; const int rowH = 36, btnW = 181;
         foreach (var b in new[] { Tuple.Create("Backups", (Action)ShowBackups), Tuple.Create("Hide to tray", (Action)Hide), Tuple.Create("Quit", (Action)(() => Quit())) }) {
-            var btn = new FlatBtn(b.Item1, 124, rowH) { Left = x, Top = RowTop, TabStop = false };
-            var act = b.Item2; btn.Click += (o, e) => act(); Controls.Add(btn); x += 124 + 10;
+            var btn = new FlatBtn(b.Item1, btnW, rowH) { Left = x, Top = RowTop, TabStop = false };
+            var act = b.Item2; btn.Click += (o, e) => act(); Controls.Add(btn); x += btnW + 10;
         }
-        startup = new CheckBox { Text = "Start with Windows", AutoSize = true, ForeColor = Theme.Cream, BackColor = Color.Transparent, Font = Theme.Body, Checked = Startup.Enabled, TabStop = false };
-        var ps = startup.PreferredSize; startup.Left = 592 - ps.Width; startup.Top = RowTop + (rowH - ps.Height) / 2;
-        startup.CheckedChanged += (o, e) => { try { Startup.Enabled = startup.Checked; } catch (Exception ex) { MessageBox.Show(ex.Message); } };
-        Controls.Add(startup);
         // in the PC SAVE card's title row: switches the list to the other game (only shown when both have a save here)
         otherGame = new FlatBtn("", 150, 28) { Left = 592 - 20 - 150, Top = SaveTop + 9, TabStop = false, Visible = false, Font = Theme.Small };
         otherGame.Click += (o, e) => { picked = Game.All.FirstOrDefault(g => g != shown && slots.Any(s => s.Game == g)) ?? shown; RefreshSlots(); };
@@ -973,15 +970,17 @@ class BackupsForm : Form {
     }
 }
 
-static class Startup {  // HKCU Run entry, toggled only by the checkbox in the window
-    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "CherrySync";
-    public static bool Enabled {
-        get { using (var k = Registry.CurrentUser.OpenSubKey(Key)) return k != null && k.GetValue(Name) != null; }
-        set { using (var k = Registry.CurrentUser.CreateSubKey(Key)) { if (value) k.SetValue(Name, "\"" + Application.ExecutablePath + "\" --minimized"); else k.DeleteValue(Name, false); } }
-    }
-    // The entry made when the app was called SilkSync is replaced by one for this exe.
-    public static void Migrate() {
-        try { using (var k = Registry.CurrentUser.OpenSubKey(Key, true)) if (k != null && k.GetValue("SilkSync") != null) { k.DeleteValue("SilkSync", false); k.SetValue(Name, "\"" + Application.ExecutablePath + "\" --minimized"); } } catch { }
+// The app never registers itself to start with Windows. It used to offer that with a Run entry under HKCU, but
+// Windows Defender treats such an entry for an unsigned program as malware behaviour (Behavior:Win32/Persistence.A!ml):
+// it stops the app and quarantines the exe. All that is left is tidying away an entry an older build made.
+static class Startup {
+    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    public static void RemoveOldEntries() {
+        try {
+            string[] names = { "SilkSync", "CherrySync" };
+            using (var look = Registry.CurrentUser.OpenSubKey(Key)) if (look == null || !names.Any(n => look.GetValue(n) != null)) return;
+            using (var k = Registry.CurrentUser.OpenSubKey(Key, true)) foreach (var n in names) k.DeleteValue(n, false);
+        } catch { }
     }
 }
 
@@ -1066,7 +1065,7 @@ static class Program {
         using (var mutex = new Mutex(true, "CherrySyncTray", out created)) {
             if (!created) { showSignal.Set(); return 0; }   // already running: bring its window up
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-            Startup.Migrate();
+            Startup.RemoveOldEntries();
             var form = new MainForm();
             var icon = new NotifyIcon { Icon = form.Icon ?? SystemIcons.Application, Text = "CherrySync", Visible = true };
             Action show = () => { form.Show(); if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal; form.Activate(); };

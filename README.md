@@ -56,7 +56,8 @@ Both devices must be on the **same local network**. A VPN on the PC can get in t
    stay in that folder.
    - When Windows asks, **allow CherrySync on your network**. It listens on port **47810** (TCP and UDP) for the Switch.
    - It lives in the system tray. Closing the window hides it; **Quit** ends it.
-   - Optional: tick **Start with Windows**.
+   - It does not start with Windows. Start it when you want to sync. (It used to offer that, but Windows Defender
+     treats a start-up entry for an unsigned program as malware behaviour and quarantines the exe.)
 
 The Switch app and the PC app must be from the same build.
 

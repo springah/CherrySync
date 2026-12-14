@@ -13,7 +13,9 @@ After v0.1 (2026-12-14, on `main`, no new release yet):
   button ("press X") still use the Switch name only. Seen in the preview pictures; the build is on the owner's Switch.
 - **Windows Defender and "Start with Windows".** On the owner's PC a start-up (Run) entry for the unsigned v0.1 exe was
   flagged as `Behavior:Win32/Persistence.A!ml`: Defender stopped the app, quarantined the exe and removed the entry; the
-  owner restored it by hand. The tick box in the PC window writes the same entry. Owner's ruling: no auto-start.
+  owner restored it by hand. Owner's ruling: no auto-start. The fix is in the app, not in Defender: the "Start with
+  Windows" tick box is gone, the app never writes a start-up entry, and on start it only removes one an older build made
+  (`Startup.RemoveOldEntries` in `pc/CherrySync.cs`). Do not bring the entry back, and do not add Defender exclusions.
 
 ## Owner's rulings on 2026-12-13
 
@@ -23,7 +25,7 @@ After v0.1 (2026-12-14, on `main`, no new release yet):
 - 2026-12-13: **renamed to CherrySync** ("as it syncs Team Cherry games"). The GitHub repository and the folder on disk
   keep the name SilkSync. The network handshake word stays `SKSY`. On first start the Switch app moves
   `sd:/switch/SilkSync/backups` and the saved PC address to the new names and removes the old `SilkSync.nro`; the PC
-  app re-points a "Start with Windows" entry made under the old name.
+  app removes a "Start with Windows" entry made under the old name (see the Defender note above).
 - Look (owner, 2026-12-13: the wine background "doesnt work for me at all"; "team cherry themed pls, not game themed"):
   cherry red page, cream cards with dark ink, Noto Sans SemiBold headings; no threads, motes or watermark. Colours are
   named in one place per program: `switch/source/gfx.h` (the `T_*` / `C_*` block), `Theme` in `pc/CherrySync.cs`, and
