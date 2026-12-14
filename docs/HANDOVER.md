@@ -4,6 +4,17 @@ Status on 2026-12-13: **released as v0.1** in the private repository `springah/C
 zip `CherrySync-0.1.zip` on the release). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
+After v0.1 (2026-12-14, on `main`, no new release yet):
+
+- **PlayStation buttons in the Switch legend.** Every button hint shows the Switch button as a filled disc and the button in
+  the same place on a PlayStation pad as an outline beside it (A = circle, B = cross, X = triangle, Y = square,
+  L / R = L1 / R1, + = OPTIONS, - = SHARE). It is in `button()` in `switch/source/gfx.c`. The footer steps down when it has
+  many hints: closer together, then smaller, and with all eight hints it leaves out OPTIONS and SHARE. Sentences that name a
+  button ("press X") still use the Switch name only. Seen in the preview pictures; the build is on the owner's Switch.
+- **Windows Defender and "Start with Windows".** On the owner's PC a start-up (Run) entry for the unsigned v0.1 exe was
+  flagged as `Behavior:Win32/Persistence.A!ml`: Defender stopped the app, quarantined the exe and removed the entry; the
+  owner restored it by hand. The tick box in the PC window writes the same entry. Owner's ruling: no auto-start.
+
 ## Owner's rulings on 2026-12-13
 
 - **Never replace whole saves.** A sync copies ONE slot into a slot the player picks (first empty slot preselected);

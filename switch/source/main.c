@@ -276,9 +276,9 @@ static void overlay(const char *title, const char *body, bool askConfirm) {
     fillRect(x + 36, y + 74, w - 72, 1, C_ACC(160));
     drawTextWrap(F_BODY, x + 36, y + 92, w - 72, C_TEXT, body);
     if (askConfirm) {   // buttons centred along the bottom of the dialog
-        int bw = buttonWidth("Confirm") + 48 + buttonWidth("Cancel"), bx = x + (w - bw) / 2, by = y + h - 58;
+        int bw = buttonWidth("A", "Confirm") + 48 + buttonWidth("B", "Cancel"), bx = x + (w - bw) / 2, by = y + h - 58;
         fillRect(x + 36, by - 16, w - 72, 1, C_INK(40));
-        drawButton(bx, by, "A", "Confirm", NULL); drawButton(bx + buttonWidth("Confirm") + 48, by, "B", "Cancel", NULL);
+        drawButton(bx, by, "A", "Confirm", NULL); drawButton(bx + buttonWidth("A", "Confirm") + 48, by, "B", "Cancel", NULL);
     }
     gfxPresent();
 }
@@ -680,8 +680,8 @@ static int pickList(const char *title, const char *intro, char lines[][160], con
             drawText(F_BODY, x + 44, ry + 6, C_TEXT, lines[i]);
             if (tags && tags[i]) drawText(F_SMALL, x + w - 44 - textWidth(F_SMALL, tags[i]), ry + 10, warn && warn[i] ? C_WARN : C_GOOD, tags[i]);
         }
-        int bw = buttonWidth("Choose") + 48 + buttonWidth("Cancel"), bx = x + (w - bw) / 2, by = y + h - 54;
-        drawButton(bx, by, "A", "Choose", NULL); drawButton(bx + buttonWidth("Choose") + 48, by, "B", "Cancel", NULL);
+        int bw = buttonWidth("A", "Choose") + 48 + buttonWidth("B", "Cancel"), bx = x + (w - bw) / 2, by = y + h - 54;
+        drawButton(bx, by, "A", "Choose", NULL); drawButton(bx + buttonWidth("A", "Choose") + 48, by, "B", "Cancel", NULL);
         gfxPresent();
         u64 k = waitButtons(HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus);
         if (k & (HidNpadButton_B | HidNpadButton_Plus)) return -1;

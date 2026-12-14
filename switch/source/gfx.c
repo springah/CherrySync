@@ -201,30 +201,126 @@ static void inkBox(FontId f, const char *s, int *x0, int *x1, int *y0, int *y1) 
     }
     if (*x1 < *x0) *x0 = *x1 = *y0 = *y1 = 0;
 }
-#define BTN_R 15
-int buttonWidth(const char *label) { return 2 * BTN_R + 10 + textWidth(F_BODY, label); }
-// A round controller button with its letter centred on the circle, followed by the label; the circle is
-// centred on the label's capital letters so both sit on the same line. y = top of the label's line.
-static void button(int x, int y, const char *letter, const char *label, Col disc, Col ink, Col text) {
-    int hx0, hx1, hy0, hy1; inkBox(F_BODY, "H", &hx0, &hx1, &hy0, &hy1);
-    float cy = y + (hy0 + hy1) / 2.0f, cx = x + BTN_R;
-    fillCircle(cx, cy, BTN_R, disc);
+// ---- controller buttons. A hint shows the Switch button as a filled disc with its letter and, beside it, the
+// button in the same place on a PlayStation pad as an outline (such a pad reports the Switch's button names, so
+// the app cannot tell which one is in use): A = circle, B = cross, X = triangle, Y = square, L / R = L1 / R1,
+// + = OPTIONS, - = SHARE.
+// Smooth strokes: every pixel takes the coverage of the nearest of the n segments { x0, y0, x1, y1 }.
+static void strokeSegs(const float (*s)[4], int n, float thick, Col c) {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int k = 0; k < n; k++) for (int e = 0; e < 4; e += 2) {
+        if (s[k][e] < x0) x0 = s[k][e];
+        if (s[k][e] > x1) x1 = s[k][e];
+        if (s[k][e + 1] < y0) y0 = s[k][e + 1];
+        if (s[k][e + 1] > y1) y1 = s[k][e + 1];
+    }
+    for (int j = (int)(y0 - thick - 1); j <= (int)(y1 + thick + 1); j++) for (int i = (int)(x0 - thick - 1); i <= (int)(x1 + thick + 1); i++) {
+        float px = i + .5f, py = j + .5f, best = 1e9f;
+        for (int k = 0; k < n; k++) {
+            float ax = s[k][0], ay = s[k][1], bx = s[k][2] - ax, by = s[k][3] - ay, len = bx * bx + by * by;
+            float t = len > 0 ? ((px - ax) * bx + (py - ay) * by) / len : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+            float dx = px - (ax + t * bx), dy = py - (ay + t * by), d = sqrtf(dx * dx + dy * dy);
+            if (d < best) best = d;
+        }
+        float cov = thick / 2 - best + 0.5f; if (cov > 0) blend(i, j, c, (u32)(c.a * (cov > 1 ? 1 : cov)));
+    }
+}
+static void strokeCircle(float cx, float cy, float r, float thick, Col c) {
+    for (int j = (int)(cy - r - thick - 1); j <= (int)(cy + r + thick + 1); j++) for (int i = (int)(cx - r - thick - 1); i <= (int)(cx + r + thick + 1); i++) {
+        float d = fabsf(sqrtf((i + .5f - cx) * (i + .5f - cx) + (j + .5f - cy) * (j + .5f - cy)) - r);
+        float cov = thick / 2 - d + 0.5f; if (cov > 0) blend(i, j, c, (u32)(c.a * (cov > 1 ? 1 : cov)));
+    }
+}
+typedef enum { PS_NONE, PS_CIRCLE, PS_CROSS, PS_TRIANGLE, PS_SQUARE, PS_TEXT } PsKind;
+static PsKind psOf(const char *letter, const char **text) {
+    *text = NULL;
+    if (!strcmp(letter, "A")) return PS_CIRCLE;
+    if (!strcmp(letter, "B")) return PS_CROSS;
+    if (!strcmp(letter, "X")) return PS_TRIANGLE;
+    if (!strcmp(letter, "Y")) return PS_SQUARE;
+    if (!strcmp(letter, "L")) { *text = "L1"; return PS_TEXT; }
+    if (!strcmp(letter, "R")) { *text = "R1"; return PS_TEXT; }
+    if (!strcmp(letter, "+")) { *text = "OPTIONS"; return PS_TEXT; }
+    if (!strcmp(letter, "\xE2\x88\x92")) { *text = "SHARE"; return PS_TEXT; }
+    return PS_NONE;
+}
+// How a hint is drawn: the disc's radius, the label's font, and whether the long PlayStation names (OPTIONS,
+// SHARE) are shown. The footer steps down through these when it has many hints to fit.
+typedef struct { int r; FontId label; bool longNames; } BtnStyle;
+static const BtnStyle BTN_NORMAL = { 15, F_BODY, true }, BTN_SMALL = { 13, F_SMALL, true }, BTN_TIGHT = { 13, F_SMALL, false };
+#define BTN_PAIR_GAP 4
+static int psWidth(const char *letter, BtnStyle st) {   // 0 = no PlayStation symbol for this button
+    const char *text; PsKind k = psOf(letter, &text);
+    if (k == PS_NONE) return 0;
+    if (k != PS_TEXT) return 2 * st.r;
+    if (strlen(text) > 2 && !st.longNames) return 0;
+    int w = textWidth(F_SMALL, text) + 16; return w < 2 * st.r ? 2 * st.r : w;
+}
+static int labelGap(BtnStyle st) { return st.r >= 15 ? 10 : 8; }
+static int buttonW(const char *letter, const char *label, BtnStyle st) {
+    int ps = psWidth(letter, st);
+    return 2 * st.r + (ps ? BTN_PAIR_GAP + ps : 0) + labelGap(st) + textWidth(st.label, label);
+}
+int buttonWidth(const char *letter, const char *label) { return buttonW(letter, label, BTN_NORMAL); }
+// The Switch button with its letter centred on the disc, then the PlayStation button, then the label. Both are
+// centred on the label's capital letters so everything sits on the same line. y = top of the label's line.
+static void button(int x, int y, const char *letter, const char *label, BtnStyle st, Col disc, Col ink, Col text) {
+    int hx0, hx1, hy0, hy1; inkBox(st.label, "H", &hx0, &hx1, &hy0, &hy1);
+    float r = st.r, cy = y + (hy0 + hy1) / 2.0f, cx = x + r;
+    fillCircle(cx, cy, r, disc);
     int lx0, lx1, ly0, ly1; inkBox(F_BOLD, letter, &lx0, &lx1, &ly0, &ly1);
     drawText(F_BOLD, (int)(cx - (lx0 + lx1) / 2.0f + 0.5f), (int)(cy - (ly0 + ly1) / 2.0f + 0.5f), ink, letter);
-    drawText(F_BODY, x + 2 * BTN_R + 10, y, text, label);
+    x += 2 * st.r;
+    int ps = psWidth(letter, st);
+    if (ps) {
+        const char *name; PsKind k = psOf(letter, &name);
+        x += BTN_PAIR_GAP;
+        Col edge = text; edge.a = 170;
+        float px = x + ps / 2.0f, s = r * 0.42f;
+        if (k == PS_TEXT) {
+            strokeRound(x, (int)(cy - r + 0.5f), ps, 2 * st.r, st.r, edge);
+            int tx0, tx1, ty0, ty1; inkBox(F_SMALL, name, &tx0, &tx1, &ty0, &ty1);
+            drawText(F_SMALL, (int)(px - (tx0 + tx1) / 2.0f + 0.5f), (int)(cy - (ty0 + ty1) / 2.0f + 0.5f), text, name);
+        } else {
+            strokeCircle(px, cy, r - 0.75f, 1.5f, edge);
+            if (k == PS_CIRCLE) strokeCircle(px, cy, s * 1.05f, 2, text);
+            else if (k == PS_CROSS) {
+                float q = s * 0.95f, v[2][4] = { { px - q, cy - q, px + q, cy + q }, { px - q, cy + q, px + q, cy - q } };
+                strokeSegs(v, 2, 2, text);
+            } else if (k == PS_SQUARE) {
+                float q = s * 0.92f, v[4][4] = { { px - q, cy - q, px + q, cy - q }, { px + q, cy - q, px + q, cy + q },
+                                                 { px + q, cy + q, px - q, cy + q }, { px - q, cy + q, px - q, cy - q } };
+                strokeSegs(v, 4, 2, text);
+            } else {   // triangle, nudged up so it looks centred
+                float w = s * 1.12f, up = s * 1.2f, dn = s * 0.74f;
+                float v[3][4] = { { px, cy - up, px + w, cy + dn }, { px + w, cy + dn, px - w, cy + dn }, { px - w, cy + dn, px, cy - up } };
+                strokeSegs(v, 3, 2, text);
+            }
+        }
+        x += ps;
+    }
+    drawText(st.label, x + labelGap(st), y, text, label);
 }
 void drawButton(int x, int y, const char *letter, const char *label, int *outW) {
-    button(x, y, letter, label, C_TEXT, RGBA(T_CARD, 255), C_TEXT);
-    if (outW) *outW = buttonWidth(label);
+    button(x, y, letter, label, BTN_NORMAL, C_TEXT, RGBA(T_CARD, 255), C_TEXT);
+    if (outW) *outW = buttonWidth(letter, label);
 }
-// The footer: a darker strip along the bottom with the button hints spaced evenly and centred.
+// The footer: a darker strip along the bottom with the button hints spaced evenly and centred. With many hints
+// it first moves them closer, then draws them smaller, and as a last step leaves out the long PlayStation names.
 void drawHintBar(const char *const *letters, const char *const *labels, int n) {
-    const int top = 646; int gap = 48;
+    const int top = 646, room = SCR_W - 32;
     fillRect(0, top, SCR_W, SCR_H - top, C_FOOTER);
     fillRect(0, top, SCR_W, 1, RGBA(T_CREAM, 70));
-    int total = 0; for (int i = 0; i < n; i++) total += buttonWidth(labels[i]);
-    if (n > 1 && total + gap * (n - 1) > SCR_W - 48) { gap = (SCR_W - 48 - total) / (n - 1); if (gap < 14) gap = 14; }   // many hints: sit closer together
+    const BtnStyle styles[3] = { BTN_NORMAL, BTN_SMALL, BTN_TIGHT }; const int minGap[3] = { 20, 12, 8 };
+    BtnStyle st = BTN_NORMAL; int total = 0;
+    for (int k = 0; k < 3; k++) {
+        st = styles[k]; total = 0;
+        for (int i = 0; i < n; i++) total += buttonW(letters[i], labels[i], st);
+        if (total + minGap[k] * (n - 1) <= room) break;
+    }
+    int gap = 48;
+    if (n > 1 && total + gap * (n - 1) > room) { gap = (room - total) / (n - 1); if (gap < 6) gap = 6; }
     total += gap * (n - 1);
-    int x = (SCR_W - total) / 2, y = top + (SCR_H - top) / 2 - fontLine(F_BODY) / 2;
-    for (int i = 0; i < n; i++) { button(x, y, letters[i], labels[i], C_PAGE, C_BTN_INK, C_PAGE); x += buttonWidth(labels[i]) + gap; }
+    int x = (SCR_W - total) / 2, y = top + (SCR_H - top) / 2 - fontLine(st.label) / 2;
+    for (int i = 0; i < n; i++) { button(x, y, letters[i], labels[i], st, C_PAGE, C_BTN_INK, C_PAGE); x += buttonW(letters[i], labels[i], st) + gap; }
 }

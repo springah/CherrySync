@@ -60,6 +60,6 @@ int  drawText(FontId f, int x, int y, Col c, const char *s);             // y = 
 int  drawTextWrap(FontId f, int x, int y, int maxW, Col c, const char *s); // returns height used
 int  drawTextWrapN(FontId f, int x, int y, int maxW, Col c, const char *s, int maxLines); // returns lines drawn
 int  wrapLines(FontId f, int maxW, const char *s);                          // lines needed
-void drawButton(int x, int y, const char *letter, const char *label, int *outW); // (A) label; y = top of the label line (on a card)
-int  buttonWidth(const char *label);
+void drawButton(int x, int y, const char *letter, const char *label, int *outW); // (A) (PlayStation symbol) label; y = top of the label line (on a card)
+int  buttonWidth(const char *letter, const char *label);
 void drawHintBar(const char *const *letters, const char *const *labels, int n);  // centred footer of button hints

@@ -45,6 +45,9 @@ int main(int argc, char **argv) {
     drawScreen(); gfxPresent(); shot("main");
     setStatus(false, "PC slot 3 is now 30%%, 14h 55m 03s (v1.5.12620).\nSteam achievements: 3 new (PROTECTED, MANTIS_LORDS, SOULFUL), 8 total.\nIf Steam asks about a cloud conflict, choose the LOCAL save.");
     drawScreen(); gfxPresent(); shot("status"); g_status[0] = 0;
+    // the footer with its fewest hints (one game, one user) and its most (two users, the other game's long name)
+    g_gameHas[0] = false; drawScreen(); gfxPresent(); shot("hints-few"); g_gameHas[0] = true;
+    g_userCount = 2; g_game = 0; drawScreen(); gfxPresent(); shot("hints-most"); g_userCount = 1; g_game = 1;
 
     keys(1, HidNpadButton_B); pickDest(&g_sw[1], g_pcSlots, "PC"); shot("pick");
     keys(1, HidNpadButton_B); pickSource(g_sw, "SWITCH"); shot("picksource");
