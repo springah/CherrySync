@@ -1,7 +1,7 @@
 # Handover: CherrySync (formerly SilkSync) and adding Hollow Knight
 
 Status on 2026-12-27: **version 0.3 in the source, not released** (no tag, no zip on GitHub yet). The last release is
-v0.2 of 2026-12-14 in the private repository `springah/CherrySync` (branch `main`, tag `v0.2`, zip `CherrySync-0.2.zip`;
+v0.2 of 2026-12-14 in the repository `springah/CherrySync` (branch `main`, tag `v0.2`, zip `CherrySync-0.2.zip`;
 v0.1 was 2026-12-13). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
@@ -40,7 +40,8 @@ New in v0.2 (2026-12-14):
 
 - **Never replace whole saves.** A sync copies ONE slot into a slot the player picks (first empty slot preselected);
   replacing an occupied slot must be a deliberate pick, and it is backed up first. Other slots are never touched.
-- This is a private app for the owner, not a public release: no need to stay compatible with SilkSync 1.0.0.
+- No need to stay compatible with SilkSync 1.0.0. (It began as a private app for the owner; on 2026-12-27 the owner
+  said the repository can be public.)
 - 2026-12-13: **renamed to CherrySync** ("as it syncs Team Cherry games"). The GitHub repository and the folder on disk
   keep the name SilkSync. The network handshake word stays `SKSY`. On first start the Switch app moves
   `sd:/switch/SilkSync/backups` and the saved PC address to the new names and removes the old `SilkSync.nro`; the PC
