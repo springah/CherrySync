@@ -1,10 +1,11 @@
 # Handover: CherrySync (formerly SilkSync) and adding Hollow Knight
 
-Status on 2026-12-14: **released as v0.2** in the private repository `springah/CherrySync` (branch `main`, tag `v0.2`,
-zip `CherrySync-0.2.zip` on the release; v0.1 was 2026-12-13). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
+Status on 2026-12-27: **version 0.3 in the source, not released** (no tag, no zip on GitHub yet). The last release is
+v0.2 of 2026-12-14 in the private repository `springah/CherrySync` (branch `main`, tag `v0.2`, zip `CherrySync-0.2.zip`;
+v0.1 was 2026-12-13). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
-After v0.2, not released (2026-12-27): **the Switch wakes a sleeping PC (Wake-on-LAN).** Owner's request: "just have it
+New in 0.3 (2026-12-27, not released): **the Switch wakes a sleeping PC (Wake-on-LAN).** Owner's request: "just have it
 run automagically", so there is no setting and no button.
 
 - PC app: the HELLO reply ends with `mac=001A2B3C4D5E`, the hardware address of the network card that holds the address
