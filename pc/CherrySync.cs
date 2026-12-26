@@ -5,6 +5,7 @@
 //   CherrySync.exe [--minimized]        run the app (window + tray; listens on TCP/UDP 47810)
 //   CherrySync.exe --steam <appId> list         print Steam's unlocked achievements for that game (child process)
 //   CherrySync.exe --steam <appId> unlock A B   unlock achievements A B on Steam (child process)
+//   CherrySync.exe --test-mac <pcAddress>               print the "mac=" line a Switch gets (for its wake-up signal)
 //   CherrySync.exe --test-slots                         print each game's PC save folder and slots (changes nothing)
 //   CherrySync.exe --test-push <dir> <pcDir>            apply an extracted Switch save to a PC folder (no Steam)
 //   CherrySync.exe --test-pull <dir> <pcDir> <outDir>   build what the Switch would receive (no Steam)
@@ -629,6 +630,19 @@ class Server {
             }
         }) { IsBackground = true }.Start();
     }
+    // The HELLO line "mac=001A2B3C4D5E": the hardware address of the network card that holds this PC address.
+    // The Switch remembers it, and when the PC stops answering it sends that card a wake-up signal (Wake-on-LAN).
+    public static string MacLine(IPAddress local) {
+        try {
+            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()) {
+                if (!ni.GetIPProperties().UnicastAddresses.Any(u => u.Address.Equals(local))) continue;
+                var mac = ni.GetPhysicalAddress().GetAddressBytes();
+                if (mac.Length == 6 && mac.Any(b => b != 0)) return "mac=" + string.Concat(mac.Select(b => b.ToString("X2"))) + "\n";
+            }
+        } catch { }
+        return "";
+    }
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
     static byte[] ReadN(Stream s, int n) { var b = new byte[n]; int o = 0; while (o < n) { int r = s.Read(b, o, n - o); if (r <= 0) throw new EndOfStreamException(); o += r; } return b; }
     static void Reply(Stream s, uint status, byte[] p) {
         var h = new byte[12]; BitConverter.GetBytes(Magic).CopyTo(h, 0); BitConverter.GetBytes(status).CopyTo(h, 4); BitConverter.GetBytes((uint)p.Length).CopyTo(h, 8);
@@ -636,6 +650,9 @@ class Server {
     }
     void Handle(TcpClient c) {
         c.ReceiveTimeout = c.SendTimeout = 120000; var s = c.GetStream();
+        // A PC the Switch woke up goes back to sleep after a couple of minutes with nobody at it. Each request from
+        // the Switch restarts that clock (ES_SYSTEM_REQUIRED), so it stays awake while a sync is being set up.
+        try { SetThreadExecutionState(1); } catch { }
         var h = ReadN(s, 12); if (BitConverter.ToUInt32(h, 0) != Magic) return;
         uint cmd = BitConverter.ToUInt32(h, 4); long len = BitConverter.ToUInt32(h, 8);
         if (len > 64 * 1024 * 1024) return;
@@ -652,7 +669,7 @@ class Server {
             } else if (cmd == 2 || cmd == 3 || cmd == 5 || cmd == 6) {  // the first Switch app: these replaced every slot at once
                 Reply(s, 1, Encoding.UTF8.GetBytes("CherrySync on the Switch is an older version that replaces whole saves. Update it to match the PC.")); return;
             }
-            if (cmd == 1) { state("Switch " + who + " connected"); Reply(s, 0, Encoding.UTF8.GetBytes(Sync.Hello(g))); return; }
+            if (cmd == 1) { state("Switch " + who + " connected"); Reply(s, 0, Encoding.UTF8.GetBytes(Sync.Hello(g) + MacLine(((IPEndPoint)c.Client.LocalEndPoint).Address))); return; }
             if (cmd == 4) {  // list PC backups: id \t when \t kind \t label \t slot|pct|hours|version|area|hash|masks|rosaries|shards;...
                 var sb = new StringBuilder();
                 foreach (var b in Backups.List(g))
@@ -1029,6 +1046,7 @@ static class Program {
             if (p.Length != 2 || !int.TryParse(p[0], out ts) || !int.TryParse(p[1], out td)) { Console.WriteLine("--slots needs from:to, e.g. 1:3"); return 1; }
             args = args.Where((a, i) => i != si && i != si + 1).ToArray();
         }
+        if (args.Length == 2 && args[0] == "--test-mac") { Console.Write(Server.MacLine(IPAddress.Parse(args[1]))); return 0; }   // the "mac=" line sent to a Switch that reached this PC address
         if (args.Length == 1 && args[0] == "--test-slots") {
             foreach (var x in Game.All) { Console.WriteLine(x.Name + ": " + (Sync.FindPcSaveDir(x) ?? "(no save folder)") + (Sync.GameRunning(x) ? "  [running]" : ""));
                 foreach (var s in Sync.PcSlots(x)) Console.WriteLine(string.Format(Convert2.Inv, "  slot {0}: {1:0}%, {2}, v{3}, {4}, masks {5}, currency {6}, third stat {7}, hash {8:x16}", s.Slot, s.Info.Pct, Convert2.Hm(s.Info.Hours), s.Info.Version, s.Info.Area == "" ? "(no area)" : s.Info.Area, s.Info.Masks, s.Info.Rosaries, s.Info.Shards, s.Info.Hash)); }

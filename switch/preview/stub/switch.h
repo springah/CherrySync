@@ -45,6 +45,7 @@ static inline void padConfigureInput(int n, int style) {}
 static inline void padInitializeDefault(PadState *p) {}
 static inline void padUpdate(PadState *p) {}
 static inline u64 padGetButtonsDown(PadState *p) { return nx_keyPos < nx_keyCount ? nx_keys[nx_keyPos++] : 0; }
+static inline u64 padGetButtons(PadState *p) { return 0; }
 static inline bool appletMainLoop(void) { return nx_keyPos < nx_keyCount; }
 static inline void svcSleepThread(s64 ns) {}
 

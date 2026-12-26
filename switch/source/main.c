@@ -30,7 +30,11 @@
 #define CMD_LIST_BACKUPS 14  /* PC backups list */
 #define CMD_PULL_BACKUP 15   /* a PC backup, converted for this Switch */
 #define CMD_RESTORE_PC 16    /* put a PC backup back on the PC */
-#define CONFIG_PATH "sdmc:/config/cherrysync/pc.txt"
+#define CONFIG_PATH "sdmc:/config/cherrysync/pc.txt"   /* the last PC used: its address, then its hardware address */
+#ifndef WOL_PORT
+#define WOL_PORT 9           /* where the wake-up signal is sent */
+#endif
+#define WAKE_WAIT_S 30       /* how long to wait for a PC that was sent the wake-up signal */
 #define KEEP_BACKUPS 30
 #define MAX_USERS 8
 
@@ -105,6 +109,7 @@ static Slot g_sw[5], g_pcSlots[5];          // index 1..4
 static bool g_swRead = false;
 static char g_pcName[160] = "", g_pcWarn[256] = "";
 static struct in_addr g_pc; static bool g_havePc = false;
+static u8 g_pcMac[6]; static bool g_haveMac = false;   // the PC's hardware address, for the wake-up signal
 static u32 g_myIp = 0, g_mask = 0;           // network byte order
 static char g_status[1400] = ""; static bool g_statusErr = false;
 static PadState pad;
@@ -537,12 +542,18 @@ static bool request(u32 cmd, int src, int dst, const u8 *payload, size_t len, u3
     return requestTo(g_pc, 3000, cmd, src, dst, payload, len, status, out);
 }
 
-// HELLO reply: lines "name=", "slot=n|pct|hours|version|when|area|hash|masks|rosaries|shards", "warn=".
+static bool parseMac(const char *t, u8 mac[6]) {   // "001A2B3C4D5E"
+    if (strlen(t) < 12) return false;
+    for (int i = 0; i < 6; i++) { unsigned v; if (sscanf(t + i * 2, "%2x", &v) != 1) return false; mac[i] = (u8)v; }
+    return true;
+}
+// HELLO reply: lines "name=", "slot=n|pct|hours|version|when|area|hash|masks|rosaries|shards", "warn=", "mac=".
 static void parseHello(const char *t) {
-    memset(g_pcSlots, 0, sizeof g_pcSlots); g_pcWarn[0] = 0; char name[96] = "";
+    memset(g_pcSlots, 0, sizeof g_pcSlots); g_pcWarn[0] = 0; char name[96] = ""; g_haveMac = false;
     char *copy = strdup(t), *sp = NULL;
     for (char *ln = strtok_r(copy, "\n", &sp); ln; ln = strtok_r(NULL, "\n", &sp)) {
         if (!strncmp(ln, "name=", 5)) snprintf(name, sizeof name, "%s", ln + 5);
+        else if (!strncmp(ln, "mac=", 4)) g_haveMac = parseMac(ln + 4, g_pcMac);
         else if (!strncmp(ln, "warn=", 5)) snprintf(g_pcWarn, sizeof g_pcWarn, "%s", ln + 5);
         else if (!strncmp(ln, "slot=", 5)) {
             int n = atoi(ln + 5); if (n < 1 || n > 4) continue;
@@ -564,43 +575,89 @@ static bool helloAt(struct in_addr a, int ms) {
     if (ok) { g_pc = a; g_havePc = true; parseHello((char *)r.p); }
     bufFree(&r); return ok;
 }
+// The file is the PC's address on the first line and, once a PC app that sends it has answered, its hardware
+// address on the second ("192.168.1.10\n001A2B3C4D5E\n").
 static void rememberPc(void) {
-    char ip[32]; snprintf(ip, sizeof ip, "%s\n", inet_ntoa(g_pc));
-    writeFile(CONFIG_PATH, (const u8 *)ip, strlen(ip));
+    char t[48]; int n = snprintf(t, sizeof t, "%s\n", inet_ntoa(g_pc));
+    if (g_haveMac) snprintf(t + n, sizeof t - n, "%02X%02X%02X%02X%02X%02X\n", g_pcMac[0], g_pcMac[1], g_pcMac[2], g_pcMac[3], g_pcMac[4], g_pcMac[5]);
+    writeFile(CONFIG_PATH, (const u8 *)t, strlen(t));
 }
-static bool savedPc(struct in_addr *a) {
+static bool savedPc(struct in_addr *a, u8 *mac, bool *haveMac) {   // mac / haveMac may be NULL
     Buf b = {0}; bool ok = false;
-    if (readFile(CONFIG_PATH, &b) && b.len > 6 && b.len < 32) {
-        char ip[32] = {0}; memcpy(ip, b.p, b.len);
-        for (char *c = ip; *c; c++) if (*c == '\n' || *c == '\r' || *c == ' ') *c = 0;
-        ok = inet_aton(ip, a) != 0;
+    if (haveMac) *haveMac = false;
+    if (readFile(CONFIG_PATH, &b) && b.len > 6 && b.len < 48) {
+        char t[48] = {0}; memcpy(t, b.p, b.len);
+        char *second = strchr(t, '\n');
+        for (char *c = t; *c; c++) if (*c == '\n' || *c == '\r' || *c == ' ') *c = 0;
+        ok = inet_aton(t, a) != 0;
+        if (ok && second && mac && haveMac) *haveMac = parseMac(second + 1, mac);
     }
     bufFree(&b); return ok;
 }
 
-// Find the PC: 1) broadcast, 2) the last PC used, 3) every address on this subnet.
+// Ask the whole network "is CherrySync there?" and connect to the PC that answers within ms.
+static bool askBroadcast(int tries, int ms) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0); if (s < 0) return false;
+    int yes = 1; setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
+    struct timeval tv = { ms / 1000, (ms % 1000) * 1000 }; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    u32 targets[2] = { htonl(INADDR_BROADCAST), g_mask ? (g_myIp | ~g_mask) : htonl(INADDR_BROADCAST) };
+    for (int i = 0; i < tries && !g_havePc; i++) {
+        for (int t = 0; t < 2; t++) {
+            struct sockaddr_in to = {0}; to.sin_family = AF_INET; to.sin_port = htons(PORT); to.sin_addr.s_addr = targets[t];
+            sendto(s, "SKSY?", 5, 0, (struct sockaddr *)&to, sizeof to);
+        }
+        char buf[160]; struct sockaddr_in from; socklen_t fl = sizeof from;
+        int n = recvfrom(s, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
+        if (n >= 5 && !memcmp(buf, "SKSY!", 5)) helloAt(from.sin_addr, 3000);
+    }
+    close(s); return g_havePc;
+}
+
+// Wake-on-LAN. The signal (a "magic packet") is six FF bytes, then the PC's hardware address sixteen times, sent to
+// everything on the network; a sleeping PC's network card that sees its own address wakes the PC. A PC that is
+// awake ignores it, so it is safe to send without knowing.
+static void sendWake(const u8 mac[6]) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0); if (s < 0) return;
+    int yes = 1; setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
+    u8 pkt[102]; memset(pkt, 0xFF, 6);
+    for (int i = 0; i < 16; i++) memcpy(pkt + 6 + i * 6, mac, 6);
+    u32 targets[2] = { htonl(INADDR_BROADCAST), g_mask ? (g_myIp | ~g_mask) : htonl(INADDR_BROADCAST) };
+    for (int t = 0; t < 2; t++) {
+        struct sockaddr_in to = {0}; to.sin_family = AF_INET; to.sin_port = htons(WOL_PORT); to.sin_addr.s_addr = targets[t];
+        sendto(s, pkt, sizeof pkt, 0, (struct sockaddr *)&to, sizeof to);
+    }
+    close(s);
+}
+static void wakeOverlay(int secsLeft) {
+    char body[160]; snprintf(body, sizeof body, "No answer, so the PC may be asleep. Waking it up... %d s\nPress B to stop waiting.", secsLeft);
+    overlay("WAKING THE PC", body, false);
+}
+static bool pressedB(void) { padUpdate(&pad); return ((padGetButtonsDown(&pad) | padGetButtons(&pad)) & HidNpadButton_B) != 0; }
+// Keep the signal going and wait for CherrySync on the PC to answer, at its last address or anywhere on the network.
+// Returns false when it never answered; *stopped says the player pressed B.
+static bool waitForWake(struct in_addr a, const u8 mac[6], bool *stopped) {
+    time_t start = time(NULL), end = start + WAKE_WAIT_S; *stopped = false;
+    for (time_t now = start; now < end && appletMainLoop(); now = time(NULL)) {
+        wakeOverlay((int)(end - now));
+        if (now - start < 6) sendWake(mac);
+        if (pressedB()) { *stopped = true; return false; }
+        if (askBroadcast(1, 400) || helloAt(a, 400)) return true;
+        if (pressedB()) { *stopped = true; return false; }
+        svcSleepThread(200000000);
+    }
+    return false;
+}
+
+// Find the PC: 1) broadcast, 2) the last PC used, 3) wake that PC up and wait for it, 4) every address on this subnet.
 static bool findPc(void) {
     netInfo(); g_havePc = false; memset(g_pcSlots, 0, sizeof g_pcSlots); g_pcWarn[0] = 0;
     if (!g_myIp) return false;
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
-    if (s >= 0) {
-        int yes = 1; setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
-        struct timeval tv = { 0, 600000 }; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        u32 targets[2] = { htonl(INADDR_BROADCAST), g_mask ? (g_myIp | ~g_mask) : htonl(INADDR_BROADCAST) };
-        for (int tries = 0; tries < 3 && !g_havePc; tries++) {
-            for (int t = 0; t < 2; t++) {
-                struct sockaddr_in to = {0}; to.sin_family = AF_INET; to.sin_port = htons(PORT); to.sin_addr.s_addr = targets[t];
-                sendto(s, "SKSY?", 5, 0, (struct sockaddr *)&to, sizeof to);
-            }
-            char buf[160]; struct sockaddr_in from; socklen_t fl = sizeof from;
-            int n = recvfrom(s, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
-            if (n >= 5 && !memcmp(buf, "SKSY!", 5)) helloAt(from.sin_addr, 3000);
-        }
-        close(s);
-    }
-    struct in_addr a;
-    if (!g_havePc && savedPc(&a)) helloAt(a, 2000);
-    if (!g_havePc && g_mask) {
+    struct in_addr a; u8 mac[6]; bool haveMac = false, stopped = false, saved = savedPc(&a, mac, &haveMac);
+    if (haveMac) sendWake(mac);   // straight away, in case the PC is asleep: it then has a head start on the search below
+    askBroadcast(3, 600);
+    if (!g_havePc && saved) helloAt(a, 2000);
+    if (!g_havePc && haveMac && waitForWake(a, mac, &stopped)) setStatus(false, "Woke up the PC.");
+    if (!g_havePc && !stopped && g_mask) {
         u32 net = ntohl(g_myIp & g_mask), hosts = ~ntohl(g_mask);
         if (hosts > 1 && hosts <= 255) {
             overlay("SEARCHING", "No answer to the broadcast. Trying each address on your network...", false);
@@ -644,7 +701,7 @@ static void askPcIp(void) {
     swkbdConfigSetStringLenMax(&kbd, 15);
     swkbdConfigSetHeaderText(&kbd, "PC address (shown in the CherrySync window on the PC)");
     struct in_addr a;
-    if (savedPc(&a)) swkbdConfigSetInitialText(&kbd, inet_ntoa(a));
+    if (savedPc(&a, NULL, NULL)) swkbdConfigSetInitialText(&kbd, inet_ntoa(a));
     Result rc = swkbdShow(&kbd, out, sizeof out);
     swkbdClose(&kbd);
     if (R_FAILED(rc) || !out[0]) return;
@@ -1102,7 +1159,7 @@ int main(int argc, char **argv) {
         if ((k & HidNpadButton_B) && otherGame() >= 0) {   // the other game: its users, its save, and the PC's slots for it
             g_game = otherGame(); findUsers(); readSwitchSummary();
             memset(g_pcSlots, 0, sizeof g_pcSlots); g_pcWarn[0] = 0;
-            if (g_havePc && !helloAt(g_pc, 3000)) { g_havePc = false; setStatus(true, "The PC stopped answering. Press X to search again."); }
+            if (g_havePc && !refreshPc()) setStatus(true, "The PC stopped answering. Press X to search again.");
         }
         if (k & HidNpadButton_L) { backupsScreen(); if (g_havePc) helloAt(g_pc, 3000); }
         if (k & HidNpadButton_X) {

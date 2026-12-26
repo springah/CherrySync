@@ -58,6 +58,12 @@ Both devices must be on the **same local network**. A VPN on the PC can get in t
    - It lives in the system tray. Closing the window hides it; **Quit** ends it.
    - It does not start with Windows. Start it when you want to sync. (It used to offer that, but Windows Defender
      treats a start-up entry for an unsigned program as malware behaviour and quarantines the exe.)
+   - **A sleeping PC is woken by the Switch.** After the two have talked once, the Switch app remembers the PC's
+     network card. When the PC does not answer, it sends that card a wake-up signal (Wake-on-LAN) and waits up to
+     30 seconds; press **B** to stop waiting. Nothing to set up in CherrySync, but the PC has to allow it: a wired
+     network connection, "Wake on Magic Packet" turned on for the network card (Device Manager, the card, Advanced
+     and Power Management), and usually Wake-on-LAN turned on in the PC's BIOS. It wakes a PC that is asleep with
+     CherrySync still open; it does not start CherrySync on a PC that was shut down or restarted.
 
 The Switch app and the PC app must be from the same build.
 
@@ -109,6 +115,8 @@ Changing achievements on your Steam account this way is **at your own risk**.
 - **"PC not found":** make sure CherrySync is running on the PC, both are on the same network, and Windows Firewall
   allows CherrySync (Windows Security, Firewall, Allow an app). Turn off a VPN on the PC, or press **-** on the Switch
   and type the address shown in the PC window.
+- **The PC stays asleep:** the Switch only knows which PC to wake after one sync with this version of both apps.
+  Check the PC's side as described under Install, and that the PC is on a cable, not Wi-Fi.
 - **"Close the game first":** the save is only complete once the game is closed.
 - **"SilkSync on the Switch is an older version":** the Switch has the original SilkSync, which replaced whole saves.
   Put the matching `CherrySync.nro` on the SD card.
@@ -120,6 +128,8 @@ Changing achievements on your Steam account this way is **at your own risk**.
 
 - The Switch app (C, libnx) reads the game's save, keeps backups on the SD card, and talks to the PC over TCP/UDP port 47810.
   It finds the PC with a broadcast, falling back to the last address used and then a scan of the local network.
+  The PC's reply includes the hardware address of the network card the Switch reached; the Switch keeps it next to
+  the PC's address and broadcasts a Wake-on-LAN magic packet (UDP port 9) to it when the PC does not answer.
 - The PC app (C#, .NET Framework 4) converts between formats: Switch saves are plain JSON, Steam saves are the same JSON
   encrypted with the games' fixed save key (the same one every Hollow Knight save editor uses). A copy into another slot
   gets that slot's number written into the save; every other byte stays as it was.

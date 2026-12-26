@@ -4,6 +4,24 @@ Status on 2026-12-14: **released as v0.2** in the private repository `springah/C
 zip `CherrySync-0.2.zip` on the release; v0.1 was 2026-12-13). Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
+After v0.2, not released (2026-12-27): **the Switch wakes a sleeping PC (Wake-on-LAN).** Owner's request: "just have it
+run automagically", so there is no setting and no button.
+
+- PC app: the HELLO reply ends with `mac=001A2B3C4D5E`, the hardware address of the network card that holds the address
+  the Switch connected to (`Server.MacLine`; `--test-mac <pcAddress>` prints it). Each request from the Switch also
+  restarts Windows' idle clock (`SetThreadExecutionState(ES_SYSTEM_REQUIRED)`), because a PC woken with nobody at it
+  goes back to sleep after about two minutes.
+- Switch app: `parseHello` reads the line, `rememberPc` writes it as the second line of `sdmc:/config/cherrysync/pc.txt`
+  (the v0.2 app still reads that file; a v0.2 file has one line and means "no hardware address yet"). `findPc` sends
+  the magic packet first when it has an address (`sendWake`: six FF bytes, the address sixteen times, UDP port 9, to
+  255.255.255.255 and the subnet broadcast), then searches as before; if the broadcast and the last address both fail
+  it shows "WAKING THE PC" and keeps trying for `WAKE_WAIT_S` (30) seconds (`waitForWake`; B stops it and skips the
+  subnet scan). Switching games now goes through `refreshPc`, so it wakes the PC too.
+- Tested: the packet byte for byte and the file in both formats, on Linux, with the real `main.c` against the preview
+  stubs (a small harness, not kept in the repository); `--test-mac <the PC's address>` gives the card's address; the waking
+  screen in the preview (`waking.bmp`). The owner's PC is ready for it (wired Realtek card, Wake on Magic Packet on,
+  armed for wake, S3 sleep). **Not tested: on a Switch, and waking the PC for real.**
+
 New in v0.2 (2026-12-14):
 
 - **PlayStation buttons in the Switch legend.** Every button hint shows the Switch button as a filled disc and the button in

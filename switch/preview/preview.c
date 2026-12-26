@@ -1,6 +1,6 @@
 // Draws the Switch app's screens into pictures on a PC, with made-up saves, so layout changes can be looked at
 // without a console. It compiles the real main.c and gfx.c against stub/switch.h; see preview.sh.
-//   preview <outDir>     writes main.bmp, pick.bmp, confirm.bmp, backups.bmp, nopc.bmp
+//   preview <outDir>     writes main.bmp, pick.bmp, confirm.bmp, backups.bmp, nopc.bmp, waking.bmp
 #define _GNU_SOURCE
 #include "stub/switch.h"
 u8 nx_fb[1280 * 720 * 4];
@@ -66,5 +66,6 @@ int main(int argc, char **argv) {
     g_havePc = false; memset(g_pcSlots, 0, sizeof g_pcSlots);
     setStatus(true, "PC not found. Open CherrySync on the PC, then press X. Or press \xE2\x88\x92 to type its address.");
     drawScreen(); gfxPresent(); shot("nopc");
+    g_status[0] = 0; wakeOverlay(24); shot("waking");   // the PC did not answer and its hardware address is known
     return 0;
 }
