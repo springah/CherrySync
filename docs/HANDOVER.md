@@ -1,11 +1,12 @@
 # Handover: CherrySync (formerly SilkSync) and adding Hollow Knight
 
-Status on 2026-12-27: **released as v0.3** in the public repository `springah/CherrySync` (branch `main`, tag `v0.3`,
-zip `CherrySync-0.3.zip` on the release). v0.1 was built on 2026-12-13 and v0.2 on 2026-12-14; the repository was made
+Status on 2026-12-29: **released as v0.4** in the public repository `springah/CherrySync` (branch `main`, tag `v0.4`,
+zip `CherrySync-0.4.zip` on the release; v0.3 was 2026-12-27). v0.1 was built on 2026-12-13 and v0.2 on 2026-12-14; the repository was made
 public on 2026-12-27 as a fresh one, so those two releases show that date on GitHub. Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
-New in 0.4 (2026-12-29, in the source, not released: no tag, the download is still v0.3): **"Start with Windows" is back, as a Startup folder shortcut.** Owner's request,
+New in v0.4 (2026-12-29): the PC window's title bar shows the version ("CherrySync v0.4", from the assembly version, `Program.Version`), and
+**"Start with Windows" is back, as a Startup folder shortcut.** Owner's request,
 now that the Switch can wake the PC: a tick box, without Windows Defender flagging it.
 
 - `Startup` in `pc/CherrySync.cs` writes `CherrySync.lnk` (target = this exe, `--minimized`) into the user's Startup
@@ -36,7 +37,7 @@ run automagically", so there is no setting and no button.
 - Tested: the packet byte for byte and the file in both formats, on Linux, with the real `main.c` against the preview
   stubs (a small harness, not kept in the repository); `--test-mac <the PC's address>` gives the card's address; the waking
   screen in the preview (`waking.bmp`). The owner's PC is ready for it (wired Realtek card, Wake on Magic Packet on,
-  armed for wake, S3 sleep). **Not tested: on a Switch, and waking the PC for real.**
+  armed for wake, S3 sleep). On 2026-12-29 the owner reported that waking the PC from the Switch "works great".
 
 New in v0.2 (2026-12-14):
 
