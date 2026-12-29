@@ -85,7 +85,7 @@ and CherrySync must still be open on it: it wakes a sleeping PC, not one that wa
   to sync. Run it on a network you trust.
 - **"PC not found":** check that CherrySync is open on the PC, both are on the same network, and Windows Firewall
   allows it. A VPN on the PC can get in the way. Or press **-** and type the address.
-- **Start with Windows** is a tick box in the PC window (after v0.3). It puts a shortcut in your Startup folder,
+- **Start with Windows** is a tick box in the PC window (version 0.4 and later). It puts a shortcut in your Startup folder,
   the same as making one by hand, and the app then starts in the tray. Untick it, or delete the shortcut, to stop.
 - **Something went wrong?** The save that was replaced is in the backups. The PC log is `cherrysync.log` next to
   `CherrySync.exe`.

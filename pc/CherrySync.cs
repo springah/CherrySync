@@ -35,8 +35,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyDescription("Hollow Knight and Silksong save sync between Switch and PC")]
 [assembly: System.Reflection.AssemblyCompany("springah")]
 [assembly: System.Reflection.AssemblyCopyright("springah, based on SilkSync by notrealryan")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.4.0.0")]
 
 // The games CherrySync knows. Id is what the Switch app sends at the start of a request (commands 11-16);
 // commands 1-6 carry no game and mean Silksong, so an older Switch app keeps working.

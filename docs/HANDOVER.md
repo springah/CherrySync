@@ -5,7 +5,7 @@ zip `CherrySync-0.3.zip` on the release). v0.1 was built on 2026-12-13 and v0.2 
 public on 2026-12-27 as a fresh one, so those two releases show that date on GitHub. Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
-After v0.3, not released (2026-12-29): **"Start with Windows" is back, as a Startup folder shortcut.** Owner's request,
+New in 0.4 (2026-12-29, in the source, not released: no tag, the download is still v0.3): **"Start with Windows" is back, as a Startup folder shortcut.** Owner's request,
 now that the Switch can wake the PC: a tick box, without Windows Defender flagging it.
 
 - `Startup` in `pc/CherrySync.cs` writes `CherrySync.lnk` (target = this exe, `--minimized`) into the user's Startup
