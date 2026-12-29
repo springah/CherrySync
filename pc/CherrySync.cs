@@ -778,7 +778,7 @@ class MainForm : Form {
     const int SaveTop = 268, RowH = 56, SaveH = 54 + 4 * RowH + 8, ActTop = SaveTop + SaveH + 16, ActH = 172, RowTop = ActTop + ActH + 18;
 
     public MainForm() {
-        Text = "CherrySync"; ClientSize = new Size(620, RowTop + 36 + 22); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
+        Text = "CherrySync " + Program.Version; ClientSize = new Size(620, RowTop + 36 + 22); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen; DoubleBuffered = true; BackColor = Theme.Page; Font = Theme.Body;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         // bottom row: three equal buttons from the left edge of the cards, the "Start with Windows" box ending at their right edge
@@ -1054,6 +1054,8 @@ static class Startup {
 
 static class Program {
     public static string LogPath { get { return Path.Combine(Sync.Root, "cherrysync.log"); } }
+    // "v0.4": from the assembly version at the top of this file; shown in the main window's title bar
+    public static string Version { get { var v = typeof(Program).Assembly.GetName().Version; return "v" + v.Major + "." + v.Minor; } }
     static readonly object logLock = new object();
     public static volatile Action<string> OnLog;
     public static void Log(string m) {
