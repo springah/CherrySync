@@ -5,6 +5,7 @@
 //   CherrySync.exe [--minimized]        run the app (window + tray; listens on TCP/UDP 47810)
 //   CherrySync.exe --steam <appId> list         print Steam's unlocked achievements for that game (child process)
 //   CherrySync.exe --steam <appId> unlock A B   unlock achievements A B on Steam (child process)
+//   CherrySync.exe --test-startup [on|off]              make or remove the "Start with Windows" shortcut, then print its state
 //   CherrySync.exe --test-mac <pcAddress>               print the "mac=" line a Switch gets (for its wake-up signal)
 //   CherrySync.exe --test-slots                         print each game's PC save folder and slots (changes nothing)
 //   CherrySync.exe --test-push <dir> <pcDir>            apply an extracted Switch save to a PC folder (no Steam)
@@ -772,7 +773,7 @@ class MainForm : Form {
     List<SlotInfo> slots = new List<SlotInfo>();
     Game shown, picked;                    // the game whose four slots are listed; picked = chosen with the button
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 3000 };
-    readonly Button otherGame;
+    readonly Button otherGame; readonly CheckBox startup;
     public bool AllowClose;
     const int SaveTop = 268, RowH = 56, SaveH = 54 + 4 * RowH + 8, ActTop = SaveTop + SaveH + 16, ActH = 172, RowTop = ActTop + ActH + 18;
 
@@ -780,13 +781,19 @@ class MainForm : Form {
         Text = "CherrySync"; ClientSize = new Size(620, RowTop + 36 + 22); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen; DoubleBuffered = true; BackColor = Theme.Page; Font = Theme.Body;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        // bottom row: three equal buttons across the width of the cards. (There is no "Start with Windows" box:
-        // see Startup below.)
-        int x = 28; const int rowH = 36, btnW = 181;
+        // bottom row: three equal buttons from the left edge of the cards, the "Start with Windows" box ending at their right edge
+        int x = 28; const int rowH = 36, btnW = 124;
         foreach (var b in new[] { Tuple.Create("Backups", (Action)ShowBackups), Tuple.Create("Hide to tray", (Action)Hide), Tuple.Create("Quit", (Action)(() => Quit())) }) {
             var btn = new FlatBtn(b.Item1, btnW, rowH) { Left = x, Top = RowTop, TabStop = false };
             var act = b.Item2; btn.Click += (o, e) => act(); Controls.Add(btn); x += btnW + 10;
         }
+        startup = new CheckBox { Text = "Start with Windows", AutoSize = true, ForeColor = Theme.Cream, BackColor = Color.Transparent, Font = Theme.Body, Checked = Startup.Enabled, TabStop = false };
+        var ps = startup.PreferredSize; startup.Left = 592 - ps.Width; startup.Top = RowTop + (rowH - ps.Height) / 2;
+        startup.CheckedChanged += (o, e) => {
+            try { Startup.Enabled = startup.Checked; }
+            catch (Exception ex) { MessageBox.Show("Could not change the Startup folder: " + ex.Message, "CherrySync"); }
+        };
+        Controls.Add(startup);
         // in the PC SAVE card's title row: switches the list to the other game (only shown when both have a save here)
         otherGame = new FlatBtn("", 150, 28) { Left = 592 - 20 - 150, Top = SaveTop + 9, TabStop = false, Visible = false, Font = Theme.Small };
         otherGame.Click += (o, e) => { picked = Game.All.FirstOrDefault(g => g != shown && slots.Any(s => s.Game == g)) ?? shown; RefreshSlots(); };
@@ -987,17 +994,61 @@ class BackupsForm : Form {
     }
 }
 
-// The app never registers itself to start with Windows. It used to offer that with a Run entry under HKCU, but
-// Windows Defender treats such an entry for an unsigned program as malware behaviour (Behavior:Win32/Persistence.A!ml):
-// it stops the app and quarantines the exe. All that is left is tidying away an entry an older build made.
+// "Start with Windows" is a shortcut in the user's Startup folder (shell:startup), the same thing a person makes by
+// hand: it shows in Task Manager's Startup list and deleting the shortcut turns it off. It is NOT a Run entry in the
+// registry: Windows Defender treats one of those for an unsigned program as malware behaviour
+// (Behavior:Win32/Persistence.A!ml), stops the app and quarantines the exe. An entry an older build made is removed.
 static class Startup {
     const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    static string LinkPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "CherrySync.lnk"); } }
+    public static bool Enabled {
+        get { try { return File.Exists(LinkPath); } catch { return false; } }
+        set { if (value) Write(); else File.Delete(LinkPath); }
+    }
+    static void Write() {
+        var link = (IShellLinkW)new ShellLink();
+        link.SetPath(Application.ExecutablePath); link.SetArguments("--minimized");
+        link.SetWorkingDirectory(Path.GetDirectoryName(Application.ExecutablePath)); link.SetDescription("CherrySync");
+        ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(LinkPath, true);
+    }
+    static string Target() {
+        var link = (IShellLinkW)new ShellLink();
+        ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(LinkPath, 0);
+        var sb = new StringBuilder(520); link.GetPath(sb, sb.Capacity, IntPtr.Zero, 0); return sb.ToString();
+    }
+    public static string Describe() { try { return Enabled ? "on: " + LinkPath + " -> " + Target() : "off"; } catch (Exception e) { return "error: " + e.Message; } }
+    // On start: a shortcut that points at an exe somewhere else (the folder was moved) is pointed at this one.
+    public static void FollowExe() {
+        try { if (Enabled && !string.Equals(Target(), Application.ExecutablePath, StringComparison.OrdinalIgnoreCase)) Write(); } catch { }
+    }
     public static void RemoveOldEntries() {
         try {
             string[] names = { "SilkSync", "CherrySync" };
             using (var look = Registry.CurrentUser.OpenSubKey(Key)) if (look == null || !names.Any(n => look.GetValue(n) != null)) return;
             using (var k = Registry.CurrentUser.OpenSubKey(Key, true)) foreach (var n in names) k.DeleteValue(n, false);
         } catch { }
+    }
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+    interface IShellLinkW {   // the methods in the order Windows declares them; only a few are used
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int max, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr pidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder name, int max);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder dir, int max);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string dir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int max);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+        void GetHotkey(out short hotkey);
+        void SetHotkey(short hotkey);
+        void GetShowCmd(out int show);
+        void SetShowCmd(int show);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int max, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+        void Resolve(IntPtr hwnd, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
     }
 }
 
@@ -1046,6 +1097,11 @@ static class Program {
             if (p.Length != 2 || !int.TryParse(p[0], out ts) || !int.TryParse(p[1], out td)) { Console.WriteLine("--slots needs from:to, e.g. 1:3"); return 1; }
             args = args.Where((a, i) => i != si && i != si + 1).ToArray();
         }
+        if (args.Length >= 1 && args[0] == "--test-startup") {   // --test-startup [on|off]: what the "Start with Windows" box does, then its state
+            try { if (args.Length == 2 && args[1] == "on") Startup.Enabled = true; else if (args.Length == 2 && args[1] == "off") Startup.Enabled = false; }
+            catch (Exception e) { Console.WriteLine("error: " + e.Message); return 1; }
+            Console.WriteLine(Startup.Describe()); return 0;
+        }
         if (args.Length == 2 && args[0] == "--test-mac") { Console.Write(Server.MacLine(IPAddress.Parse(args[1]))); return 0; }   // the "mac=" line sent to a Switch that reached this PC address
         if (args.Length == 1 && args[0] == "--test-slots") {
             foreach (var x in Game.All) { Console.WriteLine(x.Name + ": " + (Sync.FindPcSaveDir(x) ?? "(no save folder)") + (Sync.GameRunning(x) ? "  [running]" : ""));
@@ -1083,7 +1139,7 @@ static class Program {
         using (var mutex = new Mutex(true, "CherrySyncTray", out created)) {
             if (!created) { showSignal.Set(); return 0; }   // already running: bring its window up
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-            Startup.RemoveOldEntries();
+            Startup.RemoveOldEntries(); Startup.FollowExe();
             var form = new MainForm();
             var icon = new NotifyIcon { Icon = form.Icon ?? SystemIcons.Application, Text = "CherrySync", Visible = true };
             Action show = () => { form.Show(); if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal; form.Activate(); };

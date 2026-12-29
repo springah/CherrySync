@@ -5,6 +5,21 @@ zip `CherrySync-0.3.zip` on the release). v0.1 was built on 2026-12-13 and v0.2 
 public on 2026-12-27 as a fresh one, so those two releases show that date on GitHub. Both apps work on hardware with Hollow Knight, slot to slot. The version is set
 in `switch/Makefile` (`APP_VERSION`, which also names the zip) and in the two assembly lines at the top of `pc/CherrySync.cs`.
 
+After v0.3, not released (2026-12-29): **"Start with Windows" is back, as a Startup folder shortcut.** Owner's request,
+now that the Switch can wake the PC: a tick box, without Windows Defender flagging it.
+
+- `Startup` in `pc/CherrySync.cs` writes `CherrySync.lnk` (target = this exe, `--minimized`) into the user's Startup
+  folder through the Windows shell (`IShellLinkW`), and deletes it when the box is cleared. On start, a shortcut that
+  points at another path is pointed at this exe (`FollowExe`), so a moved folder keeps working. No registry Run entry:
+  that is what Defender flagged in v0.1 (see the v0.2 note below), and `RemoveOldEntries` still deletes an old one.
+- `--test-startup [on|off]` does what the box does and prints the state.
+- Tested on the owner's PC with a throwaway copy of the build (not the installed app): the copy made the shortcut in
+  the real Startup folder, Windows read it back correctly (target, `--minimized`, start-in folder), and it removed it
+  again. **Whether Defender accepts it is NOT known:** during that test Defender's real-time protection turned out to
+  be switched off on the PC (not by this work), so its silence proves nothing. v0.1's Run entry was flagged about 40
+  seconds after it appeared, with protection on. Also not tested: a real restart with the box ticked, and other PCs.
+  Do not add Defender exclusions and do not switch its protection off to get past it.
+
 New in v0.3 (2026-12-27): **the Switch wakes a sleeping PC (Wake-on-LAN).** Owner's request: "just have it
 run automagically", so there is no setting and no button.
 
